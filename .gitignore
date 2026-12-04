@@ -1,0 +1,34 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Database
+*.db
+*.db-journal
+
+# Node
+node_modules/
+dist/
+*.tsbuildinfo
+.vite/
+
+# Generated verification output (screenshots, probe logs, audit reports)
+frontend/artifacts/
+
+# Transient server and tooling logs
+*.log
+*.err
+frontend/dev.log
+frontend/test-out.txt
+
+# Editor / OS
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Puku editor working state (plan drafts and audit scratchpads)
+.puku/

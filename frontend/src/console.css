@@ -1,0 +1,3346 @@
+/*
+ * LockLens — the console.
+ *
+ * One material, no borders, a lot of air.
+ *
+ * The rule the whole file is built around: the map is the screen. The
+ * chrome around it is deliberately quieter than the picture — flatter
+ * ground, fewer words, no boxes. Nothing is outlined. Grouping is carried
+ * by background tone and by space, because a rule between two things says
+ * "these are separate" when in fact they are one console.
+ *
+ * The one exception is the coloured rule down the left of the status
+ * banner. That edge carries meaning — red for a deadlock, amber for a
+ * block, green for a recovery — so it is a signal rather than a divider
+ * and it stays.
+ *
+ * Colour means exactly one thing each:
+ *
+ *   blue   = interactive or selected (never a state)
+ *   red    = a real conflict, a deadlock, or a frozen job
+ *   amber  = blocked, refused, preempted, or rolled back
+ *   green  = healthy, completed, or recovered
+ *   slate  = neutral or inactive
+ *
+ * Nothing glows except the deadlock, and even that is a dash and a
+ * travelling dot rather than a halo.
+ */
+
+/* ------------------------------------------------------------------ */
+/* Fonts                                                              */
+/* ------------------------------------------------------------------ */
+
+/* Self-hosted, so the app works with no network. Only the weights the
+   interface actually uses are bundled. */
+
+@font-face {
+  font-family: 'Inter';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('/fonts/inter-latin-400-normal.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'Inter';
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url('/fonts/inter-latin-500-normal.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'Inter';
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url('/fonts/inter-latin-600-normal.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'Inter';
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url('/fonts/inter-latin-700-normal.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'JetBrains Mono';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('/fonts/jetbrains-mono-latin-400-normal.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'JetBrains Mono';
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url('/fonts/jetbrains-mono-latin-500-normal.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'JetBrains Mono';
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url('/fonts/jetbrains-mono-latin-700-normal.woff2') format('woff2');
+}
+
+/* ------------------------------------------------------------------ */
+/* Tokens                                                             */
+/* ------------------------------------------------------------------ */
+
+:root {
+  /*
+   * The four surfaces.
+   *
+   * The chrome is the lighter material and the map field is the darkest,
+   * so the picture sits in a well rather than the chrome sitting on top
+   * of it. Raised blocks — cards, chips, inputs — are a step above the
+   * chrome, so they read as objects sitting on it rather than as holes
+   * cut into it.
+   */
+  --field: #0d1117;
+  --field-2: #070a0f;
+  --field-3: #12181f;
+  --field-4: #1c242e;
+
+  /*
+   * The text ramp.
+   *
+   * `--field-ink-2` is the workhorse and it is lightened from the old
+   * #9198a1 so that it clears 4.5:1 on `--field-3`, which is where most
+   * secondary text sits. The a11y audit composites the real ancestor
+   * backgrounds, so this pair is measured rather than assumed.
+   */
+  --field-ink: #e6edf3;
+  --field-ink-2: #9aa7b4;
+  --field-ink-3: #7d8b99;
+
+  /* Accent: interactive and selected only. */
+  --accent: #3b82f6;
+  --accent-dark: #2563eb;
+  --accent-soft: rgba(59, 130, 246, 0.16);
+
+  /* Semantic states. */
+  --danger: #f87171;
+  --danger-ink: #fca5a5;
+  --danger-soft: rgba(248, 113, 113, 0.14);
+
+  --warn: #f59e0b;
+  --warn-ink: #fcd34d;
+  --warn-soft: rgba(245, 158, 11, 0.14);
+
+  --good: #4ade80;
+  --good-ink: #86efac;
+  --good-soft: rgba(74, 222, 128, 0.14);
+
+  /*
+   * The type scale.
+   *
+   * Nothing below 14px survives except the 12px chip tier, which only
+   * ever holds a two-or-three-word label or a tick counter.
+   */
+  --text-xs: 12px;
+  --text-sm: 14px;
+  --text-base: 16px;
+  --text-md: 19px;
+  --text-lg: 24px;
+  --text-xl: 30px;
+  --text-2xl: 38px;
+
+  /*
+   * The spacing scale.
+   *
+   * It runs further than a normal scale because the space is what
+   * replaces the borders, and the reference has a great deal of it.
+   */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 24px;
+  --sp-6: 32px;
+  --sp-7: 48px;
+  --sp-8: 64px;
+
+  /* Shape. */
+  --r-panel: 16px;
+  --r-card: 12px;
+  --r-sm: 8px;
+  --r-pill: 999px;
+
+  --sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui,
+    sans-serif;
+  --mono: 'JetBrains Mono', ui-monospace, 'SF Mono', 'Cascadia Code',
+    Consolas, monospace;
+}
+
+/* ------------------------------------------------------------------ */
+/* Base                                                               */
+/* ------------------------------------------------------------------ */
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: var(--field-2);
+  color: var(--field-ink);
+  font-family: var(--sans);
+  font-size: var(--text-base);
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+body {
+  overflow-x: hidden;
+}
+
+img,
+svg,
+table {
+  max-width: 100%;
+}
+
+/* Focus rings stay. They are an accessibility affordance, not decoration,
+   so they are exempt from the "no borders" rule. */
+:where(a, button, input, select, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: var(--r-sm);
+}
+
+.mono,
+code,
+kbd,
+samp {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.muted {
+  color: var(--field-ink-2);
+}
+
+.small {
+  font-size: var(--text-sm);
+}
+
+button {
+  font-family: inherit;
+  cursor: pointer;
+}
+
+button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* ------------------------------------------------------------------ */
+/* Shell                                                              */
+/* ------------------------------------------------------------------ */
+
+/*
+ * The whole window is the application. Nothing scrolls the page.
+ *
+ *   grid-template-rows:    auto 1fr auto
+ *   grid-template-columns: var(--rail-left) minmax(0, 1fr) var(--rail-right)
+ *
+ * The rails are driven by custom properties, so collapsing one is a class
+ * change on the shell rather than a re-layout. The map column is `1fr` and
+ * measures itself with a ResizeObserver, so the graph always fits the
+ * space it is actually given.
+ */
+.console {
+  height: 100dvh;
+  overflow: hidden;
+
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-columns: var(--rail-left, 288px) minmax(0, 1fr) var(--rail-right, 344px);
+  grid-template-areas:
+    'header header header'
+    'left   map    right'
+    'dock   dock   dock';
+
+  background: var(--field);
+  color: var(--field-ink);
+  font-family: var(--sans);
+}
+
+/*
+ * A collapsed rail leaves a narrow handle behind, so it is never lost.
+ * The handle is 40px wide and still takes the column, which keeps the
+ * grid stable when a rail opens and closes.
+ */
+.console[data-left='collapsed'] {
+  --rail-left: 40px;
+}
+
+.console[data-right='collapsed'] {
+  --rail-right: 40px;
+}
+
+/* ------------------------------------------------------------------ */
+/* Header                                                             */
+/* ------------------------------------------------------------------ */
+
+/*
+ * The header has no rule under it. It sits on the chrome tone and the
+ * map below it sits on a darker one, so the change of ground does the
+ * separating.
+ */
+.console-header {
+  grid-area: header;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-6);
+  padding: var(--sp-4) var(--sp-6);
+  background: var(--field);
+  min-width: 0;
+}
+
+.console-brand {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  min-width: 0;
+  flex: 0 0 auto;
+}
+
+.console-brand-mark {
+  width: 40px;
+  height: 40px;
+  flex: 0 0 auto;
+  border-radius: 12px;
+  background: var(--field-3);
+  display: grid;
+  place-items: center;
+}
+
+.console-brand-mark svg {
+  width: 22px;
+  height: 22px;
+}
+
+.console-brand-mark rect {
+  fill: none;
+  stroke: var(--field-ink);
+  stroke-width: 2;
+}
+
+.console-brand-mark path {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+.console-brand-mark circle {
+  fill: var(--danger);
+}
+
+/* The name is the whole brand. The tagline is gone. */
+.console-brand h1 {
+  margin: 0;
+  font-size: var(--text-xl);
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  color: var(--field-ink);
+  line-height: 1.1;
+  white-space: nowrap;
+}
+
+/* The view switch, in the middle of the header. */
+.console-tabs {
+  display: flex;
+  gap: var(--sp-1);
+  padding: 4px;
+  background: var(--field-3);
+  border-radius: var(--r-card);
+  flex: 0 0 auto;
+}
+
+.console-tab {
+  padding: 8px 18px;
+  border: none;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--field-ink-2);
+  font-family: var(--sans);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.console-tab:hover {
+  color: var(--field-ink);
+}
+
+.console-tab.active {
+  background: var(--field-4);
+  color: var(--field-ink);
+}
+
+.console-header-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  margin-left: auto;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.console .field-label {
+  color: var(--field-ink-2);
+  font-size: var(--text-xs);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+/*
+ * The header controls, lined up.
+ *
+ * The select and the run button are given the same height and the same
+ * vertical alignment, so they read as one group of controls.
+ */
+.console .field-inline {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.console .select,
+.console button.primary,
+.console button.secondary {
+  height: 40px;
+}
+
+.console .select {
+  background: var(--field-3);
+  color: var(--field-ink);
+  border: none;
+  border-radius: var(--r-sm);
+  padding: 0 12px;
+  font-size: var(--text-sm);
+  font-family: inherit;
+  cursor: pointer;
+  min-width: 120px;
+  max-width: 320px;
+  transition: background 0.15s ease;
+}
+
+.console .select:hover {
+  background: var(--field-4);
+}
+
+/* ------------------------------------------------------------------ */
+/* Buttons                                                            */
+/* ------------------------------------------------------------------ */
+
+/* Primary is a filled pill. Secondary is a tonal pill. Neither has a
+   rule around it. */
+.console button.primary {
+  background: var(--accent);
+  color: #fff;
+  border: none;
+  border-radius: var(--r-sm);
+  padding: 0 20px;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  transition: background 0.15s ease;
+}
+
+.console button.primary:hover:not(:disabled) {
+  background: var(--accent-dark);
+}
+
+.console button.secondary {
+  background: var(--field-3);
+  color: var(--field-ink);
+  border: none;
+  border-radius: var(--r-sm);
+  padding: 0 16px;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.console button.secondary:hover:not(:disabled) {
+  background: var(--field-4);
+}
+
+/* The error banner sits under the header, still inside the fixed frame. */
+.console-error {
+  grid-area: header;
+  align-self: start;
+  margin: 0;
+  padding: var(--sp-3) var(--sp-6);
+  background: var(--danger-soft);
+  color: var(--danger-ink);
+  font-size: var(--text-sm);
+  font-weight: 500;
+}
+
+/* ------------------------------------------------------------------ */
+/* Rails                                                              */
+/* ------------------------------------------------------------------ */
+
+/*
+ * The rails sit on the chrome tone with no rule against the map. The map
+ * column behind them is a darker ground, so the edge reads without a
+ * line being drawn.
+ */
+.console-rail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-6);
+  padding: var(--sp-6) var(--sp-5);
+  background: var(--field);
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.console-rail-right {
+  grid-area: right;
+}
+
+.console-rail-left {
+  grid-area: left;
+}
+
+/*
+ * A collapsed rail shows only its handle.
+ *
+ * The handle is a real button, so the rail can always be brought back.
+ */
+.console-rail-collapsed {
+  padding: var(--sp-4) 0;
+  align-items: center;
+  gap: var(--sp-3);
+  overflow: hidden;
+}
+
+.rail-handle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 44px;
+  flex: 0 0 auto;
+  padding: 0;
+  background: var(--field-3);
+  border: none;
+  border-radius: var(--r-sm);
+  color: var(--field-ink-2);
+  font-size: 14px;
+  cursor: pointer;
+  transition: color 0.15s ease, background 0.15s ease;
+}
+
+.rail-handle:hover {
+  color: var(--field-ink);
+  background: var(--field-4);
+}
+
+/* The block of controls inside a rail. */
+.rail-block {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+
+.rail-title {
+  margin: 0;
+  font-size: var(--text-xs);
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--field-ink-3);
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.rail-value {
+  margin: 0;
+  font-size: var(--text-base);
+  font-weight: 600;
+  color: var(--field-ink);
+}
+
+.rail-note {
+  margin: 0;
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  color: var(--field-ink-2);
+}
+
+/* The radio-style list of policies. */
+.rail-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+.rail-option {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  width: 100%;
+  padding: var(--sp-3);
+  border: none;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--field-ink-2);
+  font-family: var(--sans);
+  font-size: var(--text-md);
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.rail-option:hover {
+  background: var(--field-3);
+  color: var(--field-ink);
+}
+
+.rail-option.active {
+  background: var(--field-4);
+  color: var(--field-ink);
+  font-weight: 600;
+}
+
+.rail-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 2px solid var(--field-ink-3);
+  flex: 0 0 auto;
+}
+
+.rail-dot-active {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+/* The display switch rows. */
+.rail-check {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  font-size: var(--text-md);
+  color: var(--field-ink-2);
+  cursor: pointer;
+  line-height: 1.35;
+}
+
+.rail-check-text {
+  min-width: 0;
+}
+
+/*
+ * The display switches.
+ *
+ * They are buttons rather than native checkboxes so the rail reads as one
+ * set of controls, but they still have to look like switches: a track, a
+ * knob, and a clear difference between on and off. The knob moves rather
+ * than the track changing colour, because the movement is what makes the
+ * state legible at a glance in a dark room.
+ */
+.rail-switch {
+  background: none;
+  border: none;
+  padding: 0;
+  margin: 0;
+  cursor: pointer;
+  flex: 0 0 auto;
+  line-height: 0;
+}
+
+.rail-switch-track {
+  display: block;
+  position: relative;
+  width: 38px;
+  height: 21px;
+  border-radius: var(--r-pill);
+  background: var(--field-4);
+  transition: background 0.15s ease;
+}
+
+.rail-switch-knob {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: var(--field-ink-3);
+  transition: transform 0.15s ease, background 0.15s ease;
+}
+
+.rail-switch-on .rail-switch-track {
+  background: var(--accent-soft);
+}
+
+.rail-switch-on .rail-switch-knob {
+  transform: translateX(17px);
+  background: var(--accent);
+}
+
+.rail-switch:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: var(--r-pill);
+}
+
+/* ------------------------------------------------------------------ */
+/* The legend                                                          */
+/* ------------------------------------------------------------------ */
+
+/*
+ * The legend explains the drawing itself.
+ *
+ * It lives along the bottom of the map field rather than down the rail,
+ * because it belongs to the picture. Six short words, no sentences.
+ */
+.legend {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  min-width: 0;
+  max-width: 100%;
+}
+
+.legend-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  min-width: 0;
+  max-width: 100%;
+}
+
+.legend-group-title {
+  font-size: var(--text-xs);
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--field-ink-3);
+}
+
+.legend-item {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  font-size: var(--text-sm);
+  color: var(--field-ink-2);
+  line-height: 1.35;
+  min-width: 0;
+  max-width: 100%;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+
+/* The state swatches. */
+.legend-swatch {
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  flex: 0 0 auto;
+}
+
+.legend-swatch.legend-running {
+  background: #60a5fa;
+}
+
+.legend-swatch.legend-blocked {
+  background: #f59e0b;
+}
+
+.legend-swatch.legend-cycle {
+  background: #7f1d1d;
+  border: 2px solid var(--danger);
+}
+
+.legend-swatch.legend-done {
+  background: #4ade80;
+}
+
+/* The shape swatches. */
+/*
+ * The shapes in the legend.
+ *
+ * A job is a big circle and a lock is a smaller one, so the legend shows
+ * circles of the same relative size. A legend that drew squares for
+ * things the map draws as circles would be describing a different
+ * picture.
+ */
+.legend-shape {
+  flex: 0 0 auto;
+  border-radius: 50%;
+}
+
+.legend-shape-job {
+  width: 16px;
+  height: 16px;
+  background: #1e3a8a;
+  border: 2px solid #60a5fa;
+}
+
+.legend-shape-resource {
+  width: 10px;
+  height: 10px;
+  background: #1e3a5f;
+  border: 2px solid #60a5fa;
+}
+
+/*
+ * The edge keys.
+ *
+ * A request is a solid amber line and an ownership is a dashed grey one,
+ * exactly as the map draws them.
+ */
+.legend-line {
+  flex: 0 0 auto;
+  width: 26px;
+  height: 0;
+  border-radius: 0;
+}
+
+.legend-line-request {
+  border-top: 2px solid var(--warn);
+}
+
+.legend-line-hold {
+  border-top: 2px dashed #64748b;
+}
+
+.legend-shape-hold {
+  width: 26px;
+  height: 0;
+  border-top: 2px solid var(--field-ink-3);
+  border-radius: 0;
+}
+
+.legend-shape-wait {
+  width: 26px;
+  height: 0;
+  border-top: 2px dashed var(--warn);
+  border-radius: 0;
+}
+
+/* The legend as a horizontal strip under the map. */
+.legend-strip {
+  display: flex;
+  /*
+   * The strip is a row.
+   *
+   * The base `.legend` rule stacks its groups in a column for the rail,
+   * so the direction has to be set again here rather than inherited. A
+   * column here would stack the two groups and centre them, which is
+   * the one arrangement the legend should never take: it belongs to the
+   * picture, so it sits under it, along its left edge.
+   */
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-start;
+  gap: var(--sp-2) var(--sp-5);
+}
+
+.legend-strip .legend-group {
+  flex-direction: row;
+  align-items: center;
+  gap: var(--sp-4);
+}
+
+/* ------------------------------------------------------------------ */
+/* The map column                                                      */
+/* ------------------------------------------------------------------ */
+
+/*
+ * The map column sits on the darkest tone in the app, so the drawing is
+ * the only thing on a deep ground and the chrome around it recedes.
+ */
+.console-map {
+  grid-area: map;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--field-2);
+  overflow: hidden;
+}
+
+/* ------------------------------------------------------------------ */
+/* The status banner                                                   */
+/* ------------------------------------------------------------------ */
+
+/*
+ * The banner states what the current tick means, in words.
+ *
+ * It is a strip above the field rather than an overlay on it, so the
+ * verdict and the picture are read together. It keeps only the coloured
+ * rule on its left edge — that edge carries the meaning of the tick.
+ */
+.status-banner {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--sp-4);
+  padding: var(--sp-5) var(--sp-6);
+  background: var(--field);
+  border-left: 4px solid var(--field-ink-3);
+  flex: 0 0 auto;
+  /*
+   * The banner is a strip, not a growing column.
+   *
+   * A long chain of waits must not push the canvas down and squeeze the
+   * field out of the window, so the banner keeps a ceiling and scrolls
+   * inside it.
+   */
+  max-height: 34vh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.status-banner-verdict {
+  min-width: 0;
+  flex: 0 0 auto;
+}
+
+.status-banner-line {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  flex-wrap: wrap;
+}
+
+.status-banner-chip {
+  font-size: var(--text-xs);
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--field-ink-2);
+  background: var(--field-3);
+  border-radius: var(--r-pill);
+  padding: 3px 11px;
+  white-space: nowrap;
+}
+
+.status-banner-headline {
+  font-size: var(--text-lg);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--field-ink);
+  line-height: 1.2;
+}
+
+.status-banner-detail {
+  margin: var(--sp-2) 0 0;
+  font-size: var(--text-sm);
+  color: var(--field-ink-2);
+  max-width: 100ch;
+  line-height: 1.5;
+}
+
+/*
+ * The account of what happened on this tick.
+ *
+ * The verdict above says what the state IS; this says what HAPPENED.
+ * It is a separate block rather than another line under the headline,
+ * because it is a list of events rather than a sentence about the state.
+ */
+.status-story {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
+.status-story-label {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--field-ink-3);
+}
+
+.status-story-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  min-width: 0;
+}
+
+/*
+ * Each line is a sentence, so it wraps rather than being clipped.
+ */
+.status-story-line {
+  font-size: var(--text-sm);
+  color: var(--field-ink-2);
+  line-height: 1.45;
+  padding-left: 10px;
+  border-left: 2px solid var(--field-line);
+  overflow-wrap: anywhere;
+}
+
+.status-story-line.block,
+.status-story-line.refuse,
+.status-story-line.preempt {
+  color: var(--field-ink);
+  border-left-color: var(--warn);
+}
+
+.status-story-line.recover {
+  color: var(--field-ink);
+  border-left-color: var(--good);
+}
+
+.status-story-line.acquire {
+  border-left-color: var(--accent);
+}
+
+.status-story-consequence {
+  margin: var(--sp-1) 0 0;
+  font-size: var(--text-xs);
+  color: var(--field-ink-3);
+  line-height: 1.45;
+  padding-left: 10px;
+  max-width: 100ch;
+}
+
+/* The wait chain, read left to right. */
+.status-chain {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-1) var(--sp-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.chain-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: var(--r-pill);
+  background: var(--field-3);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--field-ink-2);
+  white-space: nowrap;
+  /*
+   * A step never reaches past the edge of the banner.
+   */
+  min-width: 0;
+  max-width: 100%;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+
+.chain-step.cyclic {
+  background: var(--danger-soft);
+  color: var(--danger-ink);
+}
+
+.chain-requester,
+.chain-resource {
+  color: var(--field-ink);
+}
+
+.chain-step.cyclic .chain-requester {
+  color: var(--danger-ink);
+}
+
+.chain-arrow {
+  color: var(--field-ink-3);
+  font-weight: 700;
+}
+
+.chain-holder {
+  color: var(--field-ink-2);
+  font-weight: 500;
+}
+
+/* The tone of the banner follows the state of the tick. */
+.status-banner-danger {
+  border-left-color: var(--danger);
+}
+
+.status-banner-danger .status-banner-headline {
+  color: var(--danger-ink);
+}
+
+.status-banner-danger .status-banner-chip {
+  color: var(--danger-ink);
+  background: var(--danger-soft);
+}
+
+.status-banner-warn {
+  border-left-color: var(--warn);
+}
+
+.status-banner-warn .status-banner-headline {
+  color: var(--warn-ink);
+}
+
+.status-banner-warn .status-banner-chip {
+  color: var(--warn-ink);
+  background: var(--warn-soft);
+}
+
+.status-banner-good {
+  border-left-color: var(--good);
+}
+
+.status-banner-good .status-banner-headline {
+  color: var(--good-ink);
+}
+
+.status-banner-good .status-banner-chip {
+  color: var(--good-ink);
+  background: var(--good-soft);
+}
+
+/* ------------------------------------------------------------------ */
+/* The map field                                                       */
+/* ------------------------------------------------------------------ */
+
+/*
+ * The field the map is drawn on.
+ *
+ * The stage takes the space the column gives it, and the background
+ * belongs on the stage itself so it is the thing that scrolls out of the
+ * column rather than a fixed backdrop behind everything.
+ */
+/*
+ * The map field.
+ *
+ * The event overlay floats inside this, so it is a positioned container
+ * that the map and the overlay both live in. It takes the whole space the
+ * column gives it.
+ */
+.map-field-wrap {
+  position: relative;
+  flex: 1 1 auto;
+  /*
+   * The field keeps a floor under it.
+   *
+   * Without one the field collapses on a short viewport, where the header,
+   * the banner and the dock together can leave the drawing nothing at all.
+   * The floor is what stops the event drawer from squeezing the picture
+   * down to a sliver: the drawer is what gives way, not the field.
+   *
+   * The floor is here rather than on the views themselves because it has
+   * to apply to both of them, and because a view that keeps its own floor
+   * overflows the field instead of growing it.
+   */
+  min-height: 420px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/*
+ * The event overlay.
+ *
+ * It is closed by default and it floats over the canvas rather than
+ * taking a panel. The map keeps its whole field, and opening the list
+ * never resizes the topology.
+ */
+.event-overlay {
+  position: absolute;
+  /*
+   * Bottom left.
+   *
+   * The conflict is drawn across the top of the field, and the quiet jobs
+   * sit low and wide, so the lower left corner is the one part of the
+   * canvas the drawing does not use. The list goes there, the way the
+   * reference puts its controls in the same corner, so opening it never
+   * covers a node the viewer came to look at.
+   */
+  bottom: var(--sp-4);
+  left: var(--sp-4);
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  pointer-events: none;
+}
+
+/*
+ * The open panel.
+ *
+ * It is a floating card, not a drawer, so it covers part of the canvas
+ * rather than shortening it.
+ */
+.event-overlay-open {
+  width: 320px;
+  /*
+   * The panel is bounded, and the list scrolls inside it.
+   *
+   * A whole run is twenty ticks of events. Letting the panel grow to fit
+   * them would push it up over the conflict, which is the part of the
+   * drawing the viewer opened the list for. Bounded, it stays on the quiet
+   * side of the field and the list scrolls.
+   */
+  max-height: min(56%, calc(100% - var(--sp-8)));
+  padding: var(--sp-4);
+  border-radius: var(--r-card);
+  /*
+   * The panel is see-through enough to read the drawing through.
+   *
+   * The reference runs its own panels over the graph, so an overlay that
+   * hides what is underneath is not the reference's behaviour. The panel
+   * sits in the quiet corner and is nearly opaque, but a node that does
+   * slip under it still shows its shape through the glass.
+   */
+  background: rgba(9, 13, 19, 0.9);
+  backdrop-filter: blur(6px);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.6);
+  pointer-events: auto;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.event-overlay-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  margin-bottom: var(--sp-3);
+}
+
+.event-overlay-head .section-title {
+  margin: 0;
+  flex: 1 1 auto;
+}
+
+.event-overlay-close {
+  width: 26px;
+  height: 26px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--field-ink-2);
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.event-overlay-close:hover {
+  background: var(--field-4);
+  color: var(--field-ink);
+}
+
+/*
+ * The closed control.
+ *
+ * It is a single quiet line in the corner of the canvas: a dot, the word
+ * "Events", and what happened on this tick. It says something without
+ * asking for the whole history.
+ */
+.event-overlay-toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: 7px 13px;
+  border: none;
+  border-radius: 999px;
+  background: rgba(9, 13, 19, 0.88);
+  color: var(--field-ink-2);
+  font-family: var(--sans);
+  font-size: var(--text-sm);
+  cursor: pointer;
+  pointer-events: auto;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.event-overlay-toggle:hover {
+  background: rgba(15, 23, 34, 0.95);
+  color: var(--field-ink);
+}
+
+.event-overlay-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex: none;
+}
+
+.event-overlay-label {
+  font-weight: 600;
+  color: var(--field-ink);
+}
+
+.event-overlay-summary {
+  /*
+   * The summary wraps rather than being cut off.
+   *
+   * It used to be a fixed run of action labels that fitted in a narrow
+   * strip. It now reads in words — "Replica EU acquired WAL segment 1" —
+   * which needs room, so it wraps onto a second line rather than
+   * hiding the tail of the sentence.
+   */
+  min-width: 0;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  line-height: 1.35;
+}
+
+/*
+ * A row in the event list.
+ *
+ * The whole row is the button, so an event can be picked without hunting
+ * for a small target inside it.
+ */
+.event-row {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-3);
+  width: 100%;
+  padding: 5px 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-family: var(--sans);
+  font-size: var(--text-sm);
+  text-align: left;
+  cursor: pointer;
+  border-radius: var(--r-sm);
+}
+
+/*
+ * The event row reads as a sentence.
+ *
+ * The actor, the action, the lock and the outcome are one sentence rather
+ * than four fixed columns, because a fixed column is what forced the
+ * narrow wrapping and the clipped words. The sentence grows as it needs
+ * to and wraps as a whole.
+ */
+.event-sentence {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+  line-height: 1.45;
+}
+
+.event-outcome {
+  color: var(--field-ink-3);
+  overflow-wrap: anywhere;
+}
+
+/*
+ * The heading of a tick group in the run scope.
+ *
+ * It says what happened on that tick, so the run reads as a narrative
+ * rather than as a list of rows the reader has to group by eye.
+ */
+.timeline-group-story {
+  margin: 0 0 var(--sp-2);
+  padding-left: var(--sp-1);
+  font-size: var(--text-xs);
+  color: var(--field-ink-2);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.event-row:hover {
+  background: var(--field-4);
+}
+
+/*
+ * The event the viewer chose.
+ *
+ * The row is marked so the list says which event the map is showing. The
+ * mark is a tint and a left bar rather than a colour change, because the
+ * colour of a row already says what kind of event it is.
+ */
+.event-row-selected {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.event-row-selected:hover {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+.map-stage {
+  position: relative;
+  flex: 1 1 auto;
+  /*
+   * The field keeps a floor under it, on the field wrap that holds the
+   * view. The stage fills what the field gives it.
+   */
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+  cursor: grab;
+  background:
+    radial-gradient(ellipse 70% 60% at 50% 42%, #0f2036 0%, #0a1119 55%, #060a10 100%);
+}
+
+.map-stage:active {
+  cursor: grabbing;
+}
+
+.map-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/*
+ * The wait-for graph.
+ *
+ * It is the same idea as the map: a field that fills the space it is
+ * given, with the conclusion underneath it.
+ */
+.graph-shell {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  /*
+   * The shell does not keep a floor under it.
+   *
+   * A floor here would overflow the field it sits in on a short viewport
+   * and get clipped, which is the thing the floor was meant to prevent.
+   * The graph is drawn in a space of its own and scaled to fit the panel
+   * instead, so a short panel shows a smaller picture rather than a
+   * cropped one.
+   */
+  min-height: 0;
+  min-width: 0;
+}
+
+.graph-view {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  background:
+    radial-gradient(ellipse 70% 60% at 50% 42%, #0f2036 0%, #0a1119 55%, #060a10 100%);
+}
+
+/*
+ * The graph fills the space it is given.
+ *
+ * Without this the SVG takes its intrinsic size from the viewBox, so a
+ * short panel crops the node cards and a wide panel leaves most of the
+ * width empty. The viewBox is fitted into this box, so the whole graph
+ * is shown at whatever size the panel allows.
+ */
+.wait-graph {
+  display: block;
+  width: 100%;
+  height: 100%;
+  max-width: 100%;
+  max-height: 100%;
+}
+
+/* The empty state. */
+.map-stage-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--sp-7);
+}
+
+.map-empty-text {
+  color: var(--field-ink-2);
+  font-size: var(--text-md);
+  text-align: center;
+  max-width: 44ch;
+  margin: 0;
+}
+
+/* The zoom controls, in the corner of the field. */
+.map-controls {
+  position: absolute;
+  right: var(--sp-4);
+  bottom: var(--sp-4);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px;
+  border-radius: var(--r-card);
+  background: rgba(9, 13, 19, 0.9);
+}
+
+.map-btn {
+  width: 34px;
+  height: 34px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--field-ink-2);
+  font-size: 17px;
+  font-family: var(--sans);
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.map-btn:hover {
+  background: var(--field-4);
+  color: var(--field-ink);
+}
+
+.map-scale {
+  position: absolute;
+  right: var(--sp-4);
+  bottom: calc(var(--sp-4) + 124px);
+  font-size: var(--text-xs);
+  color: var(--field-ink-2);
+  background: rgba(9, 13, 19, 0.85);
+  border-radius: var(--r-pill);
+  padding: 3px 10px;
+}
+
+/* ------------------------------------------------------------------ */
+/* Node cards                                                          */
+/* ------------------------------------------------------------------ */
+
+/*
+ * The node is a card, but it has no outline.
+ *
+ * The state is carried by the fill and by the coloured bar down the left
+ * edge, so a stroke around the card would say nothing that is not
+ * already said.
+ */
+.map-node {
+  cursor: pointer;
+  outline: none;
+}
+
+/*
+ * The node is a circle.
+ *
+ * There is no card around it: a circle with a name on a pill above it is
+ * what the drawing wants, and a box would put a border back into a
+ * console that is meant to have none. The circle carries its state as a
+ * fill, and the word inside it carries the state in letters, so the state
+ * is never colour alone.
+ */
+.map-node-circle {
+  transition: fill 0.18s ease, stroke 0.18s ease;
+}
+
+.map-node:hover .map-node-circle {
+  filter: brightness(1.35);
+}
+
+.map-node:focus-visible .map-node-circle {
+  stroke: var(--accent);
+  stroke-width: 3;
+}
+
+/*
+ * The node the viewer picked.
+ *
+ * It is marked by a halo rather than by a border, because the drawing has
+ * no borders: the halo is a second circle, so it reads as a ring of light
+ * around the node rather than as a box drawn on it.
+ */
+.map-node-selected .map-node-circle {
+  stroke: var(--accent);
+  stroke-width: 3.5;
+}
+
+/*
+ * A node that an event named.
+ *
+ * This is the mark that lets a row in the event list be traced to the
+ * graph it happened in, so it has to be visible against both the
+ * emphasised and the dimmed nodes.
+ */
+.map-node-highlighted .map-node-circle {
+  stroke: #a78bfa;
+  stroke-width: 3.5;
+}
+
+.map-node-highlighted .map-node-pill-bg {
+  fill: #2a2140;
+}
+
+/*
+ * The ring that pulses around a node that took part in a change on this
+ * tick.
+ *
+ * The animation is the point: a tick has to say what happened on it, and
+ * the pulse says it in the place the viewer is already looking. The colour
+ * carries which change it was, so the pulse is not the only carrier.
+ */
+.map-node-activity {
+  opacity: 0;
+  animation: map-activity-pulse 1.5s ease-out infinite;
+}
+
+@keyframes map-activity-pulse {
+  0% {
+    opacity: 0.9;
+    transform: scale(0.92);
+  }
+  70% {
+    opacity: 0;
+    transform: scale(1.22);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.22);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .map-node-activity {
+    animation: none;
+    opacity: 0.75;
+  }
+}
+
+/*
+ * The name of a node, on a pill that floats above the circle.
+ *
+ * The pill is a small dark lozenge rather than a box: it has to be
+ * legible against the blue glow in the middle of the field without
+ * competing with the circle it names.
+ */
+.map-node-pill-bg {
+  fill: #0a0e14;
+  stroke: rgba(148, 163, 184, 0.22);
+  stroke-width: 1;
+}
+
+.map-node-name {
+  fill: var(--field-ink);
+  font-family: var(--sans);
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  pointer-events: none;
+}
+
+.map-node-state {
+  font-family: var(--sans);
+  font-size: 13px;
+  font-weight: 600;
+  pointer-events: none;
+}
+
+/*
+ * The state word inside the circle.
+ *
+ * The state is carried twice — by the colour of the circle and by the word
+ * inside it — so it is never colour alone. The word takes the same colour
+ * as the circle's stroke, so the two agree.
+ */
+.map-node-job .map-node-state {
+  fill: #cbd5e1;
+}
+
+.map-node-job.map-node-blocked .map-node-state {
+  fill: #fcd34d;
+}
+
+.map-node-job.map-node-running .map-node-state {
+  fill: #93c5fd;
+}
+
+.map-node-job.map-node-done .map-node-state {
+  fill: #86efac;
+}
+
+/*
+ * The members of the deadlock cycle.
+ *
+ * The cycle is the only red on the canvas, so a viewer who has been told
+ * nothing else can still find it.
+ */
+.map-node-cycle .map-node-name {
+  fill: #fecaca;
+}
+
+.map-node-cycle .map-node-state {
+  fill: #fecaca;
+}
+
+.map-node-cycle-badge-bg {
+  fill: #7f1d1d;
+}
+
+.map-node-cycle-badge {
+  fill: #fff1f1;
+  font-family: var(--mono);
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+
+/*
+ * A lock that somebody is waiting for.
+ *
+ * The lock is the thing being fought over, so a contested one is drawn in
+ * the accent blue and an idle one recedes.
+ */
+.map-node-kind {
+  fill: #cbd5e1;
+  font-family: var(--mono);
+  font-size: 17px;
+  pointer-events: none;
+}
+
+.map-node-owner {
+  fill: var(--field-ink-2);
+  font-family: var(--sans);
+  font-size: 14px;
+  font-weight: 500;
+  pointer-events: none;
+}
+
+/*
+ * The wait-for graph's nodes.
+ *
+ * The graph is the formal statement of the deadlock, so it is read as a
+ * diagram rather than as a picture of the cluster. Its labels are
+ * therefore larger and brighter than the map's, and a node that is part
+ * of the cycle is named in the danger ink rather than in the neutral one.
+ */
+.graph-node-label {
+  fill: var(--field-ink);
+  font-family: var(--sans);
+  /*
+   * The size is set per label, because a name has to fit inside its card
+   * and the cards are not all the same size. The value here is the size a
+   * short name is given.
+   */
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  pointer-events: none;
+}
+
+.graph-node-state {
+  fill: var(--field-ink-2);
+  font-family: var(--sans);
+  font-size: 14px;
+  font-weight: 500;
+  pointer-events: none;
+}
+
+/*
+ * The name of the resource an edge is waiting on.
+ *
+ * The label sits beside the line it names, so it needs a paint order that
+ * puts it above the arrows and a stroke behind the glyphs to lift them
+ * off the line they are attached to.
+ */
+.edge-label {
+  fill: var(--field-ink);
+  font-family: var(--sans);
+  font-size: 13px;
+  font-weight: 600;
+  paint-order: stroke;
+  stroke: var(--field);
+  stroke-width: 4px;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+
+.edge-label.cyclic {
+  fill: var(--danger-ink);
+  stroke: var(--field);
+}
+
+.wg-node-cyclic .graph-node-label {
+  fill: var(--danger-ink);
+}
+
+/*
+ * A node that is not part of the conflict is dimmed, not removed.
+ *
+ * The dim is applied to the circle rather than to the whole node, so the
+ * name on the pill stays readable. A dimmed node is context: the viewer
+ * has to be able to read what it is, they simply should not be looking at
+ * it first.
+ */
+.map-node-dim .map-node-circle {
+  opacity: 0.7;
+}
+
+.map-node-dim .map-node-pill-bg {
+  opacity: 0.75;
+}
+
+.map-node-dim .map-node-name {
+  fill: var(--field-ink-2);
+}
+
+.map-node-dim .map-node-state {
+  fill: var(--field-ink-3);
+}
+
+/*
+ * An edge that is context rather than conflict.
+ *
+ * It is drawn faintly so it does not cut across the deadlock. The
+ * relationship is still there to be read — it is just not competing with
+ * the story for attention.
+ */
+.map-edge-dim {
+  opacity: 0.28;
+}
+
+/* The rings the nodes sit on. */
+.map-ring {
+  fill: none;
+  stroke: rgba(96, 165, 250, 0.09);
+  stroke-width: 1;
+  stroke-dasharray: 3 7;
+}
+
+.map-ring-inner {
+  stroke: rgba(96, 165, 250, 0.06);
+}
+
+/*
+ * The ring the idle locks sit on.
+ *
+ * It is fainter still, because those locks are context: the ring is there
+ * to show they are placed rather than dropped, not to draw the eye.
+ */
+.map-ring-quiet {
+  stroke: rgba(96, 165, 250, 0.04);
+}
+
+/* The shape of the deadlock cycle, drawn behind the nodes. */
+.map-cycle-ring {
+  fill: rgba(248, 113, 113, 0.07);
+  stroke: rgba(248, 113, 113, 0.4);
+  stroke-width: 1.5;
+  stroke-dasharray: 6 5;
+}
+
+/* Edges. */
+.map-edge line {
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+/*
+ * A request: a job reaching for a lock it does not hold.
+ *
+ * This is the conflict, so it is amber and solid.
+ */
+.map-edge-wait line {
+  stroke: #f59e0b;
+  stroke-width: 2;
+  opacity: 0.9;
+}
+
+/*
+ * An ownership: a lock held by a job.
+ *
+ * This is context, so it is grey and dashed — the same way a weak link is
+ * drawn in the reference. It is still drawn, because "who holds this" is
+ * what turns a wait into a deadlock.
+ */
+.map-edge-hold line {
+  stroke: #64748b;
+  stroke-width: 1.6;
+  stroke-dasharray: 5 5;
+  opacity: 0.7;
+}
+
+/*
+ * A cycle edge.
+ *
+ * A request inside the deadlock is solid red and an ownership inside it is
+ * dashed orange. The two are told apart by both colour and dash, so the
+ * loop can be followed: a solid line says "this job wants that lock" and
+ * a dashed one says "that lock is held by this job".
+ */
+.map-edge-cycle line {
+  stroke: #f87171;
+  stroke-width: 2.8;
+  stroke-dasharray: none;
+}
+
+.map-edge-cycle.map-edge-hold line {
+  stroke: #fb923c;
+  stroke-width: 2.2;
+  stroke-dasharray: 6 4;
+  opacity: 0.9;
+}
+
+/*
+ * An edge that carried a change on this tick.
+ *
+ * The line thickens, so the edge the viewer is meant to follow is the one
+ * that stands out from the rest.
+ */
+.map-edge-active line {
+  stroke-width: 3;
+}
+
+.map-edge-traveller {
+  filter: drop-shadow(0 0 5px rgba(253, 230, 138, 0.85));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .map-edge-traveller {
+    display: none;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* The map toolbar                                                     */
+/* ------------------------------------------------------------------ */
+
+/*
+ * The strip under the field.
+ *
+ * It carries the legend, the tick counter and the run state. There is no
+ * rule above it: the field is a darker ground and the toolbar is a
+ * lighter one, and that is enough.
+ */
+.map-toolbar {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  padding: var(--sp-4) var(--sp-6);
+  background: var(--field);
+  flex: 0 0 auto;
+}
+
+.map-toolbar-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-4) var(--sp-6);
+  flex-wrap: wrap;
+}
+
+.map-toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  /*
+   * The group is allowed to shrink and to wrap.
+   *
+   * It carries the workload name, the policy and the phase badge, which
+   * together are wider than a phone. Letting it wrap means the toolbar
+   * grows downward instead of pushing its contents past the edge of the
+   * screen, which is the difference between a toolbar that is too tall
+   * and a toolbar that is broken.
+   */
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+/* The legend runs along the bottom of the toolbar, on its own line. */
+.map-toolbar-legend {
+  min-width: 0;
+  display: flex;
+  justify-content: flex-start;
+}
+
+/*
+ * The legend in the toolbar hugs the left edge, in line with the map
+ * above it.
+ *
+ * The legend belongs to the drawing, so it reads as a caption on the
+ * picture rather than as a control in the middle of the toolbar.
+ */
+.map-toolbar-legend .legend-strip {
+  justify-content: flex-start;
+  width: 100%;
+}
+
+.map-tick {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--field-ink-2);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* ------------------------------------------------------------------ */
+/* The bottom dock                                                     */
+/* ------------------------------------------------------------------ */
+
+/*
+ * The dock holds the transport and the event timeline.
+ *
+ * The transport is always visible — it is how the run is played. The
+ * timeline is collapsed to a single summary row, so the map keeps the
+ * height, and opens inside the dock only when the viewer asks for it.
+ */
+.console-dock {
+  grid-area: dock;
+  display: flex;
+  flex-direction: column;
+  background: var(--field);
+  min-width: 0;
+  /*
+   * The dock is the part of the frame that gives way.
+   *
+   * The map has a floor under it, so when the window is too short for
+   * everything the dock is what shrinks and scrolls. The map never does,
+   * because a cropped picture is worse than a scrollable list.
+   */
+  min-height: 0;
+  overflow: hidden;
+}
+
+.dock-transport {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-5);
+  padding: var(--sp-4) var(--sp-6);
+  flex-wrap: wrap;
+}
+
+.dock-transport-buttons {
+  display: flex;
+  gap: var(--sp-2);
+  flex: 0 0 auto;
+}
+
+.dock-btn {
+  min-width: 44px;
+  height: 40px;
+  padding: 0 12px;
+  background: var(--field-3);
+  border: none;
+  border-radius: var(--r-sm);
+  color: var(--field-ink-2);
+  font-size: var(--text-sm);
+  line-height: 1;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.dock-btn:hover:not(:disabled) {
+  background: var(--field-4);
+  color: var(--field-ink);
+}
+
+.dock-btn-play {
+  background: var(--accent);
+  color: #fff;
+  font-weight: 700;
+}
+
+.dock-btn-play:hover:not(:disabled) {
+  background: var(--accent-dark);
+  color: #fff;
+}
+
+.dock-scrub {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-4);
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.dock-scrubber {
+  flex: 1;
+  min-width: 100px;
+  appearance: none;
+  height: 8px;
+  border-radius: 4px;
+  background: linear-gradient(
+    to right,
+    var(--accent) 0%,
+    var(--accent) var(--scrub-progress, 0%),
+    var(--field-4) var(--scrub-progress, 0%),
+    var(--field-4) 100%
+  );
+  border: none;
+  outline: none;
+  cursor: pointer;
+}
+
+.dock-scrubber::-webkit-slider-thumb {
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--accent);
+  border: 3px solid var(--field);
+  cursor: grab;
+}
+
+.dock-scrubber::-moz-range-thumb {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 3px solid var(--field);
+  background: var(--accent);
+  cursor: grab;
+}
+
+.dock-readout {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--text-base);
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.dock-readout .tick {
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.dock-readout .muted {
+  color: var(--field-ink-2);
+}
+
+/*
+ * The end of the run, said plainly.
+ *
+ * The scrub position alone does not tell the viewer that the run has
+ * finished, so the state is stated in words next to it.
+ */
+.dock-readout-finished {
+  margin-left: var(--sp-2);
+  padding: 2px 10px;
+  background: var(--good-soft);
+  border-radius: var(--r-pill);
+  color: var(--good-ink);
+  font-size: var(--text-xs);
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.dock-speeds {
+  display: flex;
+  gap: var(--sp-1);
+  flex: 0 0 auto;
+}
+
+.dock-speed {
+  background: var(--field-3);
+  border: none;
+  color: var(--field-ink-2);
+  border-radius: var(--r-pill);
+  padding: 6px 12px;
+  font-size: var(--text-sm);
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.dock-speed:hover:not(:disabled) {
+  background: var(--field-4);
+  color: var(--field-ink);
+}
+
+.dock-speed.active {
+  background: var(--accent-soft);
+  color: #93c5fd;
+  font-weight: 600;
+}
+
+/* The dock's own toggle, for the timeline. */
+.dock-toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-4);
+  background: var(--field-3);
+  border: none;
+  border-radius: var(--r-sm);
+  color: var(--field-ink-2);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  cursor: pointer;
+  flex: 0 0 auto;
+}
+
+.dock-toggle:hover {
+  background: var(--field-4);
+  color: var(--field-ink);
+}
+
+.dock-timeline-summary {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--field-ink-2);
+  /*
+   * The summary wraps rather than truncating.
+   *
+   * A line of text cut off with an ellipsis is text the viewer cannot
+   * read, and the summary is the only description of the current tick
+   * that fits on one row, so it is worth a second row rather than being
+   * clipped.
+   */
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* The timeline, expanded inside the dock. */
+.dock-timeline {
+  background: var(--field-3);
+  /*
+   * The drawer is capped, so opening it cannot take the picture away.
+   *
+   * It scrolls instead, which is the right trade: the list of events is
+   * reference material, and the map is the thing being looked at.
+   */
+  max-height: 220px;
+  overflow-y: auto;
+  padding: var(--sp-5) var(--sp-6);
+}
+
+.dock-timeline-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  flex-wrap: wrap;
+  margin-bottom: var(--sp-3);
+}
+
+.console .section-title {
+  color: var(--field-ink);
+  font-size: var(--text-md);
+}
+
+.console .section-note {
+  color: var(--field-ink-2);
+  font-size: var(--text-sm);
+}
+
+.console .segmented {
+  display: inline-flex;
+  gap: var(--sp-1);
+  padding: 4px;
+  background: var(--field-4);
+  border-radius: var(--r-card);
+}
+
+.console .seg {
+  background: transparent;
+  border: none;
+  border-radius: var(--r-sm);
+  padding: var(--sp-2) var(--sp-3);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--field-ink-2);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 0.15s ease, background 0.15s ease;
+}
+
+.console .seg:hover {
+  color: var(--field-ink);
+  background: var(--field-3);
+}
+
+.console .seg.active {
+  background: var(--field);
+  color: var(--field-ink);
+  font-weight: 600;
+}
+
+.console .event-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.console .event-list li {
+  display: grid;
+  grid-template-columns: 48px minmax(0, 1fr);
+  align-items: baseline;
+  gap: var(--sp-2);
+  padding: var(--sp-1) var(--sp-2);
+  border-radius: var(--r-sm);
+  font-size: var(--text-sm);
+  color: var(--field-ink-2);
+  transition: background 0.12s ease;
+}
+
+.console .event-list.grouped li {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.console .event-list li:hover {
+  background: var(--field-4);
+}
+
+.console .event-tick {
+  font-size: var(--text-xs);
+  color: var(--field-ink-3);
+  font-weight: 600;
+}
+
+.console .event-job {
+  font-weight: 600;
+  color: var(--field-ink);
+}
+
+.console .event-action {
+  font-size: var(--text-xs);
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--field-ink-3);
+}
+
+.console .event-resource {
+  font-size: var(--text-xs);
+  color: var(--field-ink-2);
+}
+
+.console .event-result {
+  color: var(--field-ink-2);
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* Semantic event colours. */
+.console .event-list li.role-acquire .event-sentence {
+  color: var(--good-ink);
+}
+
+.console .event-list li.role-release .event-sentence {
+  color: var(--good-ink);
+}
+
+.console .event-list li.role-block .event-sentence {
+  color: var(--warn-ink);
+}
+
+.console .event-list li.role-refuse {
+  background: var(--warn-soft);
+}
+
+.console .event-list li.role-refuse .event-sentence {
+  color: var(--warn-ink);
+}
+
+.console .event-list li.role-preempt {
+  background: var(--warn-soft);
+}
+
+.console .event-list li.role-preempt .event-sentence {
+  color: var(--warn-ink);
+}
+
+.console .event-list li.role-recover {
+  background: var(--danger-soft);
+}
+
+.console .event-list li.role-recover .event-sentence {
+  color: var(--danger-ink);
+}
+
+.console .event-list li.role-done .event-sentence {
+  color: var(--good-ink);
+}
+
+/*
+ * The list inside the panel.
+ *
+ * The panel is bounded so it stays on the quiet side of the field, so the
+ * list gives way when there is more history than fits.
+ */
+.console .event-list-scroll {
+  overflow-y: auto;
+  min-height: 0;
+  flex: 1 1 auto;
+}
+
+.console .timeline-groups {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  /*
+   * The list scrolls inside the panel.
+   *
+   * The panel is bounded so it never grows over the conflict, so the list
+   * has to be the part that gives way when there is more history than
+   * fits.
+   */
+  max-height: none;
+  overflow-y: auto;
+  min-height: 0;
+  flex: 1 1 auto;
+}
+
+.console .timeline-group {
+  display: grid;
+  grid-template-columns: 56px minmax(0, 1fr);
+  gap: var(--sp-3);
+  align-items: start;
+}
+
+.console .timeline-group-tick {
+  background: var(--field-4);
+  border: none;
+  border-radius: var(--r-sm);
+  color: var(--field-ink-2);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  padding: var(--sp-1) 0;
+  text-align: center;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.console .timeline-group-tick:hover {
+  background: var(--field-ink-3);
+  color: var(--field-ink);
+}
+
+.console .timeline-group-tick.active {
+  background: var(--accent);
+  color: #fff;
+}
+
+.console .timeline-group .event-list li {
+  grid-template-columns: 130px 88px 130px minmax(0, 1fr);
+}
+
+.console .timeline-caption {
+  margin: var(--sp-2) 0;
+  font-size: var(--text-sm);
+  color: var(--field-ink-3);
+}
+
+.console .empty-note {
+  color: var(--field-ink-2);
+  font-size: var(--text-sm);
+}
+
+/* ------------------------------------------------------------------ */
+/* The inspector rail                                                  */
+/* ------------------------------------------------------------------ */
+
+/*
+ * The inspector is the right rail.
+ *
+ * It always says what is happening, then it says what the selected node
+ * is doing, and below that it holds the incident and the comparison. The
+ * order matters: the live state is what the viewer needs at every tick,
+ * the selected node is what they asked for, and the tabs are what they go
+ * to deliberately.
+ */
+.inspector-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+
+.inspector-section + .inspector-section {
+  padding-top: var(--sp-5);
+}
+
+/* The live state summary. */
+.state-summary {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+
+.state-summary-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+}
+
+.state-summary-chip {
+  font-size: var(--text-xs);
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  border-radius: var(--r-pill);
+  padding: 3px 11px;
+  background: var(--field-3);
+  color: var(--field-ink-2);
+}
+.state-summary-tick {
+  font-size: var(--text-xs);
+  color: var(--field-ink-2);
+  font-family: var(--mono);
+  letter-spacing: 0.07em;
+}
+
+/*
+ * The counts of the jobs in each state.
+ *
+ * Two columns, not as many as will fit, so every label keeps the room
+ * its word needs.
+ */
+.state-counts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-2);
+  margin: 0;
+}
+
+.state-count {
+  background: var(--field-3);
+  border-radius: var(--r-sm);
+  padding: var(--sp-2) var(--sp-3);
+  min-width: 0;
+}
+
+.state-count dt {
+  font-size: var(--text-xs);
+  color: var(--field-ink-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.state-count dd {
+  margin: 2px 0 0;
+  font-size: var(--text-lg);
+  font-weight: 700;
+  color: var(--field-ink);
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.state-count dd.running {
+  color: #60a5fa;
+}
+
+.state-count dd.blocked {
+  color: #fbbf24;
+}
+
+.state-count dd.done {
+  color: #4ade80;
+}
+
+.state-count dd.cancelled {
+  color: #f87171;
+}
+
+/* The selected node's detail. */
+.node-detail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+
+.node-detail-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+}
+
+.node-detail-name {
+  font-size: var(--text-md);
+  font-weight: 700;
+  color: var(--field-ink);
+  letter-spacing: -0.01em;
+}
+
+.node-detail-kind {
+  font-size: var(--text-xs);
+  color: var(--field-ink-2);
+  background: var(--field-3);
+  border-radius: var(--r-pill);
+  padding: 2px 10px;
+}
+
+.node-detail-state {
+  font-size: var(--text-xs);
+  font-weight: 700;
+  border-radius: var(--r-pill);
+  padding: 2px 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.node-detail-state.ready {
+  color: #cbd5e1;
+  background: var(--field-4);
+}
+
+.node-detail-state.running {
+  color: #93c5fd;
+  background: var(--accent-soft);
+}
+
+.node-detail-state.blocked {
+  color: #fcd34d;
+  background: var(--warn-soft);
+}
+
+.node-detail-state.done {
+  color: #86efac;
+  background: var(--good-soft);
+}
+
+.node-detail-state.cancelled {
+  color: #fca5a5;
+  background: var(--danger-soft);
+}
+
+.node-detail-list {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+.node-detail-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  font-size: var(--text-sm);
+  color: var(--field-ink-2);
+  padding: var(--sp-1) 0;
+}
+
+.node-detail-row dt {
+  color: var(--field-ink-3);
+  font-size: var(--text-xs);
+  flex: 0 0 auto;
+}
+
+.node-detail-row dd {
+  margin: 0;
+  color: var(--field-ink);
+  font-weight: 600;
+  text-align: right;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.node-detail-chip {
+  display: inline-block;
+  background: var(--field-3);
+  border-radius: var(--r-pill);
+  padding: 2px 10px;
+  font-size: var(--text-xs);
+  font-family: var(--mono);
+  color: var(--field-ink-2);
+  margin: 0 var(--sp-1) var(--sp-1) 0;
+}
+
+.node-detail-chip.contested {
+  color: #fcd34d;
+  background: var(--warn-soft);
+}
+
+.node-detail-cycle {
+  font-size: var(--text-xs);
+  font-weight: 700;
+  color: var(--danger-ink);
+  background: var(--danger-soft);
+  border-radius: var(--r-pill);
+  padding: 3px 11px;
+  align-self: flex-start;
+}
+
+/* A small label above a group of values. */
+.node-detail-label {
+  font-size: var(--text-xs);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--field-ink-3);
+}
+
+/*
+ * The relationships of the selected node.
+ *
+ * "Waiting for X, held by Y" is one fact about one edge, so it is drawn
+ * as one pair of blocks rather than as two rows of a table.
+ */
+.node-relations {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-2);
+}
+
+.node-relation {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  background: var(--field-3);
+  border-radius: var(--r-sm);
+  padding: var(--sp-2) var(--sp-3);
+  min-width: 0;
+}
+
+.node-relation-label {
+  font-size: var(--text-xs);
+  color: var(--field-ink-3);
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.node-relation-value {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--field-ink);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/*
+ * The way out of a selection.
+ *
+ * It is a small action, so it is small: quiet, beside the heading it
+ * belongs to, and never competing with the node data underneath.
+ */
+.inspector-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  min-width: 0;
+}
+
+.rail-clear {
+  background: var(--field-3);
+  border: none;
+  border-radius: var(--r-pill);
+  padding: 3px 11px;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  color: var(--field-ink-2);
+  cursor: pointer;
+  flex: 0 0 auto;
+}
+
+.rail-clear:hover {
+  background: var(--field-4);
+  color: var(--field-ink);
+}
+
+/* ------------------------------------------------------------------ */
+/* The inspector tabs                                                  */
+/* ------------------------------------------------------------------ */
+
+.inspector-tabs {
+  display: flex;
+  gap: var(--sp-1);
+  padding: 4px;
+  background: var(--field-3);
+  border-radius: var(--r-card);
+}
+
+.inspector-tab {
+  flex: 1 1 0;
+  padding: var(--sp-2) var(--sp-3);
+  border: none;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--field-ink-2);
+  font-family: var(--sans);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.inspector-tab:hover {
+  color: var(--field-ink);
+}
+
+.inspector-tab.active {
+  background: var(--field-4);
+  color: var(--field-ink);
+}
+
+.inspector-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+  min-width: 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* The incident panel                                                  */
+/* ------------------------------------------------------------------ */
+
+.inspector {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+}
+
+.inspector-block {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.console .verdict {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-3);
+  padding: var(--sp-3) var(--sp-4);
+  background: var(--field-3);
+  border-radius: var(--r-card);
+}
+
+.console .verdict-dot {
+  flex: 0 0 auto;
+  width: 11px;
+  height: 11px;
+  margin-top: 8px;
+  border-radius: 50%;
+  background: var(--field-ink-3);
+}
+
+.console .verdict-dot.bad {
+  background: var(--danger);
+}
+
+.console .verdict-dot.warn {
+  background: var(--warn);
+}
+
+.console .verdict-dot.good {
+  background: var(--good);
+}
+
+.console .verdict-body {
+  min-width: 0;
+}
+
+.console .verdict-title {
+  margin: 0;
+  font-size: var(--text-md);
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--field-ink);
+}
+
+.console .verdict-meta {
+  margin: var(--sp-1) 0 0;
+  font-size: var(--text-xs);
+  color: var(--field-ink-2);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.console .verdict-summary {
+  margin: var(--sp-2) 0 0;
+  font-size: var(--text-sm);
+  color: var(--field-ink-2);
+  line-height: 1.55;
+}
+
+.console .verdict.verdict-bad {
+  background: var(--danger-soft);
+}
+
+.console .verdict.verdict-bad .verdict-title {
+  color: var(--danger-ink);
+}
+
+.console .verdict.verdict-good {
+  background: var(--good-soft);
+}
+
+.console .verdict.verdict-good .verdict-title {
+  color: var(--good-ink);
+}
+
+.console .verdict.verdict-warn {
+  background: var(--warn-soft);
+}
+
+.console .verdict.verdict-warn .verdict-title {
+  color: var(--warn-ink);
+}
+
+.console .dot-sep {
+  color: var(--field-ink-3);
+}
+
+.console .subhead {
+  margin: var(--sp-2) 0 0;
+  font-size: var(--text-xs);
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--field-ink-3);
+}
+
+/* The cycle chain: pills joined by arrows. */
+.cycle {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-1);
+  margin: var(--sp-2) 0;
+}
+
+.cycle-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.console .chip {
+  display: inline-block;
+  background: var(--field-3);
+  border-radius: var(--r-pill);
+  padding: 3px 11px;
+  font-size: var(--text-xs);
+  font-family: var(--mono);
+  color: var(--field-ink-2);
+  white-space: nowrap;
+}
+
+.console .chip.warn {
+  color: var(--warn-ink);
+  background: var(--warn-soft);
+}
+
+.console .chip-held {
+  color: var(--good-ink);
+  background: var(--good-soft);
+}
+
+.console .chip.cycle-node {
+  color: var(--danger-ink);
+  font-weight: 600;
+  font-family: var(--sans);
+  font-size: var(--text-sm);
+  padding: 5px 13px;
+  background: var(--danger-soft);
+}
+
+.console .arrow {
+  color: var(--danger);
+  font-weight: 700;
+}
+
+.console .cycle-close {
+  margin-left: var(--sp-2);
+  color: var(--field-ink-3);
+  font-size: var(--text-xs);
+  font-style: italic;
+  white-space: nowrap;
+}
+
+/* Recovery and preemption actions. */
+.action {
+  padding: var(--sp-2) 0 var(--sp-2) var(--sp-3);
+  margin-bottom: var(--sp-2);
+  background: var(--danger-soft);
+  border-radius: var(--r-sm);
+}
+
+.action-warn {
+  background: var(--warn-soft);
+}
+
+.action-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.action-cost {
+  margin: 6px 0 0;
+  font-size: var(--text-xs);
+  color: var(--field-ink-2);
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+  flex-wrap: wrap;
+}
+
+.console .metric-grid {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(104px, 1fr));
+  gap: var(--sp-2);
+}
+
+.console .metric {
+  background: var(--field-3);
+  border-radius: var(--r-sm);
+  padding: var(--sp-2) var(--sp-3);
+  min-width: 0;
+}
+
+.console .metric dt {
+  font-size: var(--text-xs);
+  color: var(--field-ink-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.console .metric dd {
+  margin: 2px 0 0;
+  font-size: var(--text-md);
+  font-weight: 600;
+  color: var(--field-ink);
+}
+
+/* ------------------------------------------------------------------ */
+/* Badges                                                             */
+/* ------------------------------------------------------------------ */
+
+/* Every badge pairs a tinted ground with a lighter ink of the same hue,
+   so the text clears 4.5:1 against its own background. */
+
+.console .badge {
+  display: inline-block;
+  background: var(--field-3);
+  border-radius: var(--r-pill);
+  padding: 3px 11px;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  font-family: var(--mono);
+  color: var(--field-ink-2);
+  white-space: nowrap;
+}
+
+.console .badge.good {
+  color: var(--good-ink);
+  background: var(--good-soft);
+}
+
+.console .badge.bad {
+  color: var(--danger-ink);
+  background: var(--danger-soft);
+}
+
+.console .badge.warn {
+  color: var(--warn-ink);
+  background: var(--warn-soft);
+}
+
+.console .empty-title {
+  color: var(--field-ink);
+  font-size: var(--text-md);
+  font-weight: 600;
+}
+
+/* ------------------------------------------------------------------ */
+/* The comparison panel                                                */
+/* ------------------------------------------------------------------ */
+
+/*
+ * The comparison table inside the inspector rail.
+ *
+ * The table is seven columns wide and the rail is 344px, so it does not
+ * fit. The wrapper scrolls it sideways rather than letting it push past
+ * the edge of the window: a table that runs off the screen is a table the
+ * viewer cannot read.
+ */
+.console .comparison-wrap {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.console .comparison-table {
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--field-4) transparent;
+}
+
+.console .comparison-table::-webkit-scrollbar {
+  height: 8px;
+}
+
+.console .comparison-table::-webkit-scrollbar-thumb {
+  background: var(--field-4);
+  border-radius: 4px;
+}
+
+.console .comparison-empty {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+  align-items: flex-start;
+}
+
+/* The grid table, shared by the comparison. */
+.console .grid-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--text-sm);
+}
+
+.console .grid-table th {
+  text-align: left;
+  font-weight: 700;
+  font-size: var(--text-xs);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--field-ink-3);
+  padding: var(--sp-2) var(--sp-2);
+  white-space: nowrap;
+}
+
+.console .grid-table td {
+  color: var(--field-ink-2);
+  padding: var(--sp-2);
+  border-bottom: 1px solid rgba(48, 54, 61, 0.5);
+  white-space: nowrap;
+}
+
+.console .grid-table tbody tr:hover td {
+  background: var(--field-3);
+}
+
+.console .policy-cell {
+  color: var(--field-ink);
+  font-weight: 600;
+  font-family: var(--sans);
+  font-size: var(--text-sm);
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+/* The policy comparison cards, used on a narrow screen. */
+.console .comparison-cards {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+
+.console .comparison-card {
+  background: var(--field-3);
+  border-radius: var(--r-card);
+  padding: var(--sp-3) var(--sp-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.console .comparison-card.best {
+  background: var(--good-soft);
+}
+
+.console .comparison-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+
+.console .comparison-card-policy {
+  margin: 0;
+  font-size: var(--text-md);
+  font-weight: 700;
+  color: var(--field-ink);
+}
+
+.console .comparison-card-status {
+  display: flex;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+}
+
+.console .comparison-card-metrics {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-2);
+}
+
+.console .comparison-card-metrics dt {
+  font-size: var(--text-xs);
+  color: var(--field-ink-3);
+}
+
+.console .comparison-card-metrics dd {
+  margin: 0;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--field-ink);
+}
+
+.console .bar-cell {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.console .bar-track {
+  width: 56px;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--field-4);
+  overflow: hidden;
+  flex: 0 0 auto;
+}
+
+.console .bar {
+  height: 100%;
+  background: var(--accent);
+}
+
+.console .bar.warn {
+  background: var(--warn);
+}
+
+.console .bar-value {
+  font-size: var(--text-xs);
+  color: var(--field-ink-2);
+}
+
+.console .answer {
+  margin: var(--sp-3) 0 0;
+  font-size: var(--text-sm);
+  color: var(--field-ink-2);
+  line-height: 1.55;
+}
+
+.console .answer strong {
+  color: var(--field-ink);
+}
+
+/* ------------------------------------------------------------------ */
+/* Narrow screens                                                      */
+/* ------------------------------------------------------------------ */
+
+/*
+ * The rail widths are not set here.
+ *
+ * The shell owns them, because it has to weigh the two rails against the
+ * width the map actually needs rather than against a fixed breakpoint.
+ * The `data-left` and `data-right` attributes on the shell carry that
+ * decision, so there is one rule for it and not two that can disagree.
+ *
+ * Only the header's own layout is handled here.
+ */
+@media (max-width: 900px) {
+  .console-header {
+    flex-wrap: wrap;
+    gap: var(--sp-3) var(--sp-4);
+    padding: var(--sp-3) var(--sp-4);
+  }
+}
+
+/*
+ * A phone gives the map very little room.
+ *
+ * The rails keep their handles so they are never lost, but the handles are
+ * thinner here — forty pixels each is a fifth of a phone screen — and the
+ * field takes the rest. The map is the point of the screen, so it gets
+ * what the handles can spare.
+ */
+@media (max-width: 720px) {
+  /*
+   * A phone gives the map very little room.
+   *
+   * The rails keep their handles so they are never lost, and the handle
+   * is drawn to fit inside its column so it never sticks out past the
+   * edge of the screen. The map takes the space the gutters around the
+   * field would have had, because the map is the point of the screen.
+   */
+  .rail-handle {
+    width: 26px;
+  }
+
+  .console-rail-collapsed {
+    padding: var(--sp-4) 0;
+  }
+}
+
+/*
+ * On a narrow screen the field is small enough that every corner has a
+ * node in it.
+ *
+ * The list goes to the top right, where the drawing has one node rather
+ * than three, and it shrinks so it takes less of what little field there
+ * is. The panel still floats: the map keeps its size either way.
+ */
+@media (max-width: 720px) {
+  .event-overlay {
+    top: var(--sp-3);
+    right: var(--sp-3);
+    bottom: auto;
+    left: auto;
+    align-items: flex-end;
+  }
+
+  .event-overlay-open {
+    width: min(280px, calc(100% - var(--sp-6)));
+    max-height: 62%;
+    padding: var(--sp-3);
+  }
+
+  .event-overlay-summary {
+    display: none;
+  }
+}

@@ -1,0 +1,87 @@
+%% LockLens Figure 1 — end-to-end workflow.
+%% Rendered to image-1.png for the proposal document.
+flowchart TD
+  subgraph P1["1. Setup — GUI to SQLite"]
+    A1["Define workload<br/>jobs, steps, resources<br/>(replicas, WAL segments, disks)"]
+    A2["Save version<br/>REST + SQLite:<br/>versions, jobs, steps, resources, run_history"]
+    A3["Choose policy<br/>Unrestricted / Prevention /<br/>Preemption / Detect + Recover"]
+    A4["Start engine<br/>load workload, build mutex ledger, open run_log"]
+    A1 --> A2 --> A3 --> A4
+  end
+
+  subgraph P2["2. Engine loop — one instruction per tick"]
+    B1{"Any unfinished job?"}
+    B2["Record tick<br/>append job/state/ownership changes,<br/>wait edges to SQLite"]
+    B3["Scheduler picks next READY job<br/>round-robin, one instruction per tick"]
+    B4{"Next instruction?"}
+    B5["Compute · Stage · Release<br/>compute/stage run step, stage WAL segment<br/>release frees mutex, updates ledger, wakes waiters"]
+    B6["Acquire"]
+    B7{"Prevention check<br/>ordered policy: acquire must respect<br/>global resource ordering"}
+    B8{"Mutex free?"}
+    B9["Grant mutex ownership<br/>log ownership change, job keeps RUNNING"]
+    B10["Job = BLOCKED<br/>hold-and-wait,<br/>add wait edge job to owner"]
+    B11{"DFS: cycle in wait-for graph?"}
+    B12["Ordinary blocking<br/>other READY jobs proceed"]
+    B13["Deadlock characterization<br/>save incident with exact cycle;<br/>all four necessary conditions hold"]
+    B14{"Active policy?"}
+    B15["Recovery from deadlock<br/>pick min-cost victim, cancel it,<br/>release its mutexes, discard its staged segments,<br/>record recovery_action, requeue the job"]
+    B16["Freeze reproduced<br/>cycle jobs frozen, work outside<br/>the cycle continues, incident saved"]
+    B17["Next tick"]
+
+    B1 -- No --> B2
+    B1 -- Yes --> B3 --> B4
+    B4 -- Other --> B5
+    B4 -- Acquire --> B6 --> B7
+    B7 -- Violates ordering --> B16
+    B7 -- OK --> B8
+    B8 -- Yes --> B9 --> B17
+    B8 -- No --> B10 --> B11
+    B11 -- No --> B12 --> B17
+    B11 -- Yes --> B13 --> B14
+    B14 -- Detect + Recover --> B15 --> B17
+    B14 -- Detect only --> B16
+    B16 --> B17
+    B17 --> B1
+  end
+
+  subgraph P3["3. Evidence and policy comparison — SQLite to GUI"]
+    C1["Run ends<br/>write run_metrics (frozen?, steps executed,<br/>discarded work, recomputation cost, discarded bytes)"]
+    C2{"All policies replayed?"}
+    C3["Replay the same version<br/>under the next policy"]
+    C4["Compare policies<br/>SQL query over run_metrics + recovery_actions;<br/>chart freezes, recomputation, discarded work side by side"]
+    C5["Live replay<br/>playback transport over the snapshot stream:<br/>play / pause / step / speed / scrub"]
+    C1 --> C2
+    C2 -- No --> C3 --> C2
+    C2 -- Yes --> C4
+    C5 --> C1
+  end
+
+  subgraph P4["4. Live replay — browser player"]
+    D1["Topology canvas<br/>jobs, contended resources, wait edges<br/>pan, zoom, animated cycle"]
+    D2["Transport<br/>play / pause / step / speed / scrub"]
+    D3["Ownership ledger<br/>and event feed"]
+    D1 --> D2 --> D3
+  end
+
+  A4 --> B1
+  B2 --> B1
+  C4 --> C5
+  D3 -.-> B1
+
+  P1 --> P2 --> P3 --> P4
+
+  Z1["Which policy avoided freezes<br/>with the least recomputation?"]
+  C4 --> Z1
+
+  classDef gui fill:#e8f4ff,stroke:#3b82f6,color:#0b2545
+  classDef decision fill:#fff4e6,stroke:#f59e0b,color:#4a2c00
+  classDef prevention fill:#e9f9ee,stroke:#22c55e,color:#0d3d1c
+  classDef recovery fill:#e9f9ee,stroke:#22c55e,color:#0d3d1c
+  classDef freeze fill:#fdecec,stroke:#ef4444,color:#5b1010
+  classDef evidence fill:#eef0ff,stroke:#6366f1,color:#1e1b4b
+
+  class A1,A2,A3,A4,B1,B4,B8,B11,B14,C2,D1,D2,D3 gui
+  class B3,B17 decision
+  class B7,B15 prevention,recovery
+  class B10,B16 freeze
+  class B2,B5,B9,B12,B13,C1,C3,C4,C5,Z1 evidence

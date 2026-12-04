@@ -1,0 +1,33 @@
+{
+  "name": "locklens-frontend",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "preview": "vite preview",
+    "test": "node --test src/playback.test.ts src/events.test.ts src/viewport.test.ts src/topology.test.ts src/runphase.test.ts src/narrate.test.ts src/tickstory.test.ts",
+    "typecheck": "tsc --noEmit",
+    "audit:layout": "node scripts/layout-audit.mjs",
+    "audit:visual": "node scripts/visual-audit.mjs",
+    "audit:a11y": "node scripts/a11y-audit.mjs",
+    "audit:offline": "node scripts/verify-offline.mjs",
+    "journey": "node scripts/journey.mjs",
+    "probe:map": "node scripts/probe-map.mjs",
+    "shoot": "node scripts/shoot.mjs"
+  },
+  "dependencies": {
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^4.3.4",
+    "typescript": "^5.6.3",
+    "vite": "^5.4.11",
+    "puppeteer-core": "^25.19.0"
+  }
+}

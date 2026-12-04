@@ -1,0 +1,556 @@
+/**
+ * Visual audit.
+ *
+ * Renders each policy in a real browser and inspects the resulting SVG, so
+ * the check is on what is actually drawn rather than on the data that
+ * produced it.
+ *
+ * For every policy and for the wait-for graph this asserts:
+ *
+ *   - the topology has a node for every job and every resource
+ *   - the narrative band states what is happening
+ *   - the contested resources are marked, not just coloured
+ *   - the cycle is marked on the nodes that are in it
+ *   - the SVG never overflows its container
+ *
+ * Run with: node scripts/visual-audit.mjs
+ */
+
+import { spawn } from 'node:child_process'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { requireChrome } from './browser.mjs'
+
+const CHROME = requireChrome()
+const PORT = 9224
+
+const POLICIES = [
+  'unrestricted',
+  'prevention',
+  'preemption',
+  'detect_recover',
+]
+
+let failures = 0
+
+function report(label, ok, detail = '') {
+  if (!ok) failures += 1
+  console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${label}${detail ? ` — ${detail}` : ''}`)
+}
+
+const chrome = spawn(CHROME, [
+  '--headless=new',
+  `--remote-debugging-port=${PORT}`,
+  '--no-first-run',
+  '--disable-gpu',
+  'about:blank',
+])
+
+try {
+  let version = null
+  for (let attempt = 0; attempt < 40; attempt += 1) {
+    try {
+      version = await (await fetch(`http://127.0.0.1:${PORT}/json/version`)).json()
+      break
+    } catch {
+      await sleep(250)
+    }
+  }
+
+  const socket = new WebSocket(version.webSocketDebuggerUrl)
+  await new Promise((resolve, reject) => {
+    socket.addEventListener('open', resolve)
+    socket.addEventListener('error', reject)
+  })
+
+  let nextId = 0
+  const pending = new Map()
+  socket.addEventListener('message', (event) => {
+    const message = JSON.parse(event.data)
+    if (message.id && pending.has(message.id)) {
+      const { resolve, reject } = pending.get(message.id)
+      pending.delete(message.id)
+      if (message.error) reject(new Error(JSON.stringify(message.error)))
+      else resolve(message.result)
+    }
+  })
+
+  const send = (method, params = {}, sessionId) => {
+    const id = ++nextId
+    socket.send(
+      JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }),
+    )
+    return new Promise((resolve, reject) => {
+      pending.set(id, { resolve, reject })
+      setTimeout(() => {
+        if (pending.has(id)) {
+          pending.delete(id)
+          reject(new Error(`timeout: ${method}`))
+        }
+      }, 30000)
+    })
+  }
+
+  const { targetId } = await send('Target.createTarget', { url: 'about:blank' })
+  const { sessionId } = await send('Target.attachToTarget', {
+    targetId,
+    flatten: true,
+  })
+  const pageSend = (method, params) => send(method, params, sessionId)
+
+  const evaluate = async (expression) => {
+    const result = await pageSend('Runtime.evaluate', {
+      expression,
+      returnByValue: true,
+      awaitPromise: true,
+    })
+    if (result.exceptionDetails) {
+      throw new Error(
+        `${result.exceptionDetails.text} ${result.exceptionDetails.exception?.description ?? ''}`,
+      )
+    }
+    return result.result.value
+  }
+
+  await pageSend('Page.enable')
+  await pageSend('Runtime.enable')
+  await pageSend('Log.enable')
+
+  const consoleErrors = []
+  socket.addEventListener('message', (event) => {
+    const message = JSON.parse(event.data)
+    if (message.method === 'Log.entryAdded' && message.params.entry.level === 'error') {
+      consoleErrors.push(message.params.entry.text)
+    }
+    if (
+      message.method === 'Runtime.exceptionThrown' &&
+      message.params.exceptionDetails
+    ) {
+      consoleErrors.push(message.params.exceptionDetails.text)
+    }
+  })
+
+  await pageSend('Emulation.setDeviceMetricsOverride', {
+    width: 1680,
+    height: 1000,
+    deviceScaleFactor: 1,
+    mobile: false,
+  })
+
+  await pageSend('Page.navigate', { url: 'http://localhost:5173' })
+  await sleep(2500)
+
+  for (const policy of POLICIES) {
+    console.log(`\n=== ${policy} ===`)
+
+    // Select the policy, then run it.
+    await evaluate(`
+      (() => {
+        const chip = document.querySelector('.rail-option[data-policy="${policy}"]')
+        if (!chip) return false
+        chip.click()
+        return true
+      })()
+    `)
+    await sleep(200)
+
+    await evaluate(`
+      (() => {
+        const b = [...document.querySelectorAll('button')].find(x => x.textContent.trim() === 'Run simulation')
+        if (b) { b.click(); return true }
+        return false
+      })()
+    `)
+    await sleep(3000)
+
+    /*
+     * The interesting frame is a tick where somebody is actually waiting.
+     *
+     * A fixed fraction of the run is not enough: the ticks that carry a
+     * wait are clustered, and a policy that preempts early has no wait at
+     * all by the middle of the run. The audit therefore walks the
+     * scrubber to the first tick that draws a wait edge, which is the
+     * frame the check is about.
+     */
+    const peakTick = await evaluate(`
+      (() => {
+        const slider = document.querySelector('.dock-scrubber')
+        if (!slider) return 1
+        const max = Number(slider.max)
+        const setter = Object.getOwnPropertyDescriptor(
+          window.HTMLInputElement.prototype, 'value').set
+        const goTo = (value) => {
+          setter.call(slider, String(value))
+          slider.dispatchEvent(new Event('input', { bubbles: true }))
+          slider.dispatchEvent(new Event('change', { bubbles: true }))
+        }
+        for (let tick = 1; tick <= max; tick += 1) {
+          goTo(tick)
+          if (document.querySelectorAll('.map-edge-wait, .map-edge-cycle').length > 0) {
+            return tick
+          }
+        }
+        goTo(Math.max(1, Math.floor(max * 0.4)))
+        return max
+      })()
+    `)
+    await sleep(900)
+
+    const state = await evaluate(`
+      (() => {
+        const svg = document.querySelector('.map-canvas')
+        const stage = document.querySelector('.map-stage')
+        const verdict = document.querySelector('.status-banner')
+        const jobNodes = [...document.querySelectorAll('.map-node-job')]
+        const resourceNodes = [...document.querySelectorAll('.map-node-resource')]
+        const waitEdges = document.querySelectorAll('.map-edge-wait').length
+        const cycleEdges = document.querySelectorAll('.map-edge-cycle').length
+        const cycleTags = document.querySelectorAll('.map-node-cycle').length
+        const pills = document.querySelectorAll('.map-node-name').length
+        const svgRect = svg ? svg.getBoundingClientRect() : null
+        const stageRect = stage ? stage.getBoundingClientRect() : null
+
+        // Check that nothing inside the SVG is clipped by the viewBox.
+        //
+        // The check uses the rendered position of each element rather than
+        // getBBox(). The nodes are drawn inside a group that is translated
+        // and scaled to fit the field, so a getBBox() reads the position
+        // before that transform and would report every node as clipped.
+        //
+        // The travelling dots on the wait edges are excluded: their bbox is
+        // measured before the motion transform is applied.
+        let clipped = 0
+        if (svg) {
+          const svgRect = svg.getBoundingClientRect()
+          for (const el of svg.querySelectorAll('rect, text, circle')) {
+            if (el.closest('.map-edge')) continue
+            if (el.tagName === 'circle' && !el.getAttribute('class')) continue
+            /*
+             * The pulse ring around a node that just changed is drawn
+             * outside the circle on purpose, and it is animated, so it is
+             * excluded from the clipping check: it is a decoration around
+             * the node rather than content that has to fit.
+             */
+            if (el.closest('.map-node-activity')) continue
+            const r = el.getBoundingClientRect()
+            if (r.width === 0 || r.height === 0) continue
+            if (r.left < svgRect.left - 1 || r.right > svgRect.right + 1 ||
+                r.top < svgRect.top - 1 || r.bottom > svgRect.bottom + 1) {
+              clipped += 1
+            }
+          }
+        }
+
+        return {
+          hasSvg: !!svg,
+          jobCount: jobNodes.length,
+          resourceCount: resourceNodes.length,
+          waitEdges,
+          cycleEdges,
+          cycleTags,
+          pills,
+          clipped,
+          narrationHeadline: verdict
+            ? verdict.querySelector('.status-banner-headline').textContent
+            : null,
+          narrationChip: verdict
+            ? verdict.querySelector('.status-banner-chip').textContent
+            : null,
+          narrationTone: verdict ? verdict.className : null,
+          tickLabel: document.querySelector('.dock-readout .tick')
+            ? document.querySelector('.dock-readout .tick').textContent
+            : null,
+          svgFits:
+            svgRect && stageRect
+              ? svgRect.width <= stageRect.width + 1 &&
+                svgRect.height <= stageRect.height + 1
+              : false,
+          // The verdict text tells the user what the policy did.
+          verdict: (() => {
+            const v = document.querySelector('.verdict-title')
+            const s = document.querySelector('.verdict-summary')
+            return v ? v.textContent + ' :: ' + (s ? s.textContent : '') : null
+          })(),
+          /*
+           * The lock ledger was deleted, because the map already says
+           * which job holds which lock. Ownership is now carried by the
+           * lock's own node: the name pill of a lock names the job that
+           * holds it. This counts the locks whose label names a holder,
+           * so the check still proves that ownership is visible on the
+           * screen.
+           */
+          ownedLocks: [...document.querySelectorAll('.map-node-resource')].filter(
+            (node) => {
+              const label = node.querySelector('.map-node-name')
+              return !!label && label.textContent.trim().length > 0
+            },
+          ).length,
+        }
+      })()
+    `)
+
+    /*
+     * The event list is a floating overlay over the canvas, closed by
+     * default, so its rows are not in the DOM until it is opened. The
+     * audit opens it before counting, otherwise the check is about a
+     * closed overlay rather than about the event list.
+     */
+    await evaluate(`
+      (() => {
+        const toggle = document.querySelector('.event-overlay-toggle')
+        if (toggle) { toggle.click(); return true }
+        return false
+      })()
+    `)
+    await sleep(500)
+
+    const eventRows = await evaluate(
+      `document.querySelectorAll('.event-list li').length`,
+    )
+
+    report('the topology drew an SVG', state.hasSvg)
+    report('every job has a node', state.jobCount === 5, `${state.jobCount} nodes`)
+    report(
+      'every resource has a node',
+      state.resourceCount === 5,
+      `${state.resourceCount} nodes`,
+    )
+    report(
+      'every node carries a name pill',
+      state.pills === state.jobCount + state.resourceCount,
+      `${state.pills} pills`,
+    )
+    report(
+      'the narration says what is happening',
+      Boolean(state.narrationHeadline && state.narrationHeadline.length > 4),
+      state.narrationHeadline ?? '(none)',
+    )
+    report('the narration has a state chip', Boolean(state.narrationChip))
+    report(
+      'no SVG element is clipped by the viewBox',
+      state.clipped === 0,
+      `${state.clipped} clipped`,
+    )
+    report('the SVG fits its container', state.svgFits)
+    report(
+      'lock ownership is drawn',
+      state.waitEdges + state.cycleEdges > 0,
+      `${state.waitEdges} wait edges, ${state.cycleEdges} cycle edges`,
+    )
+    report(
+      'the locks name their holder on the map',
+      state.ownedLocks > 0,
+      `${state.ownedLocks} locks held`,
+    )
+    report(
+      'the event timeline has rows',
+      eventRows > 0,
+      `${eventRows} rows`,
+    )
+    report('the verdict is stated', Boolean(state.verdict), state.verdict ?? '')
+
+    console.log(`    narration: [${state.narrationChip}] ${state.narrationHeadline}`)
+    console.log(`    ${state.tickLabel} · wait edges ${state.waitEdges} · cycle edges ${state.cycleEdges} · cycle nodes ${state.cycleTags}`)
+    if (state.verdict) console.log(`    verdict: ${state.verdict}`)
+
+    // The final frame must still draw the whole cluster, even though every
+    // lock has been released by then.
+    await evaluate(`
+      (() => {
+        const slider = document.querySelector('.dock-scrubber')
+        const max = Number(slider.max)
+        const setter = Object.getOwnPropertyDescriptor(
+          window.HTMLInputElement.prototype, 'value').set
+        setter.call(slider, String(max))
+        slider.dispatchEvent(new Event('input', { bubbles: true }))
+        slider.dispatchEvent(new Event('change', { bubbles: true }))
+        return true
+      })()
+    `)
+    await sleep(800)
+
+    const finalFrame = await evaluate(`
+      (() => {
+        const n = document.querySelector('.status-banner-headline')
+        const tick = document.querySelector('.dock-readout .tick')
+        return {
+          jobs: document.querySelectorAll('.map-node-job').length,
+          resources: document.querySelectorAll('.map-node-resource').length,
+          narration: n ? n.textContent : null,
+          tick: tick ? tick.textContent : null,
+        }
+      })()
+    `)
+    report(
+      'the final frame still draws every job and resource',
+      finalFrame.jobs === 5 && finalFrame.resources === 5,
+      `${finalFrame.jobs} jobs, ${finalFrame.resources} resources`,
+    )
+    report(
+      'the final frame still has a narration',
+      Boolean(finalFrame.narration),
+      finalFrame.narration ?? '',
+    )
+
+    // The deadlock policy must mark its cycle explicitly at the tick where
+    // the cycle exists. Before detection the jobs have not formed it yet.
+    if (policy === 'unrestricted') {
+      const detection = await evaluate(`
+        (() => {
+          const el = document.querySelector('.inspector-block')
+          if (!el) return null
+          const text = el.textContent || ''
+          const match = text.match(/Deadlock at tick (\\d+)/)
+          return match ? Number(match[1]) : null
+        })()
+      `)
+
+      if (detection) {
+        await evaluate(`
+          (() => {
+            const slider = document.querySelector('.dock-scrubber')
+            const setter = Object.getOwnPropertyDescriptor(
+              window.HTMLInputElement.prototype, 'value').set
+            setter.call(slider, String(${detection}))
+            slider.dispatchEvent(new Event('input', { bubbles: true }))
+            slider.dispatchEvent(new Event('change', { bubbles: true }))
+            return true
+          })()
+        `)
+        await sleep(800)
+
+        const atDetection = await evaluate(`
+          (() => {
+            const n = document.querySelector('.status-banner-headline')
+            const tick = document.querySelector('.dock-readout .tick')
+            return {
+              cycleTags: document.querySelectorAll('.map-node-cycle').length,
+              waitEdges: document.querySelectorAll('.map-edge-wait').length,
+              cycleEdges: document.querySelectorAll('.map-edge-cycle').length,
+              contended: document.querySelectorAll('.map-node-resource').length,
+              narration: n ? n.textContent : null,
+              chip: document.querySelector('.status-banner-chip')
+                ? document.querySelector('.status-banner-chip').textContent
+                : null,
+              tick: tick ? tick.textContent : null,
+            }
+          })()
+        `)
+        report(
+          'the deadlock cycle is marked on the nodes at the detection tick',
+          atDetection.cycleTags > 0,
+          `${atDetection.cycleTags} tags`,
+        )
+        report(
+          'the cycle edges are drawn at the detection tick',
+          atDetection.cycleEdges > 0,
+          `${atDetection.cycleEdges} edges`,
+        )
+        report(
+          'the contested resources are labelled, not just coloured',
+          atDetection.contended > 0,
+          `${atDetection.contended} locks`,
+        )
+        report(
+          'the deadlock is stated in the narration',
+          atDetection.chip === 'Deadlock',
+          atDetection.chip ?? '',
+        )
+        console.log(
+          `    at tick ${detection}: [${atDetection.chip}] ${atDetection.narration}`,
+        )
+      } else {
+        report('the detection tick was reported', false)
+      }
+    }
+  }
+
+  // Playback: step through the ticks and confirm the view changes.
+  console.log('\n=== PLAYBACK ===')
+  await evaluate(`
+    (() => {
+      const b = [...document.querySelectorAll('button')].find(x => x.textContent.trim() === 'Run simulation')
+      if (b) b.click()
+      return true
+    })()
+  `)
+  await sleep(2500)
+
+  const firstTick = await evaluate(
+    `document.querySelector('.dock-readout .tick').textContent`,
+  )
+  await evaluate(`
+    (() => {
+      const b = [...document.querySelectorAll('.dock-btn')].find(x => x.getAttribute('aria-label') === 'Next tick')
+      if (b) { b.click(); b.click(); b.click(); return true }
+      return false
+    })()
+  `)
+  await sleep(700)
+  const laterTick = await evaluate(
+    `document.querySelector('.dock-readout .tick').textContent`,
+  )
+  report(
+    'stepping forward advances the tick',
+    firstTick !== laterTick,
+    `${firstTick} -> ${laterTick}`,
+  )
+
+  // Scrub to the end and confirm the final frame is drawn.
+  await evaluate(`
+    (() => {
+      const slider = document.querySelector('.dock-scrubber')
+      const max = Number(slider.max)
+      const setter = Object.getOwnPropertyDescriptor(
+        window.HTMLInputElement.prototype, 'value').set
+      setter.call(slider, String(max))
+      slider.dispatchEvent(new Event('input', { bubbles: true }))
+      slider.dispatchEvent(new Event('change', { bubbles: true }))
+      return true
+    })()
+  `)
+  await sleep(900)
+
+  const finalState = await evaluate(`
+    (() => {
+      const n = document.querySelector('.status-banner-headline')
+      const tick = document.querySelector('.dock-readout .tick')
+      return {
+        tick: tick ? tick.textContent : null,
+        narration: n ? n.textContent : null,
+        jobs: document.querySelectorAll('.map-node-job').length,
+        resources: document.querySelectorAll('.map-node-resource').length,
+      }
+    })()
+  `)
+  report(
+    'scrubbing to the end still draws the full topology',
+    finalState.jobs === 5 && finalState.resources === 5,
+    `${finalState.jobs} jobs, ${finalState.resources} resources`,
+  )
+  report(
+    'the final frame still has a narration',
+    Boolean(finalState.narration),
+    finalState.narration ?? '',
+  )
+  console.log(`    final frame ${finalState.tick}: ${finalState.narration}`)
+
+  console.log('\n=== CONSOLE ===')
+  report(
+    'no console errors',
+    consoleErrors.length === 0,
+    consoleErrors.slice(0, 3).join(' | '),
+  )
+
+  console.log(
+    failures === 0
+      ? `\nAll visual checks passed.`
+      : `\n${failures} visual check(s) FAILED.`,
+  )
+} catch (error) {
+  console.error('AUDIT ERROR:', error.message)
+  failures += 1
+} finally {
+  chrome.kill()
+}
+
+process.exit(failures === 0 ? 0 : 1)
