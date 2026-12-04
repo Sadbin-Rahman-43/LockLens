@@ -152,6 +152,16 @@ npm run journey         # click, drag, wheel, keypress through the service map
 npm run shoot           # deterministic screenshots for visual review
 ```
 
+The probes answer narrower questions, and are the tools to reach for when an
+audit fails and the cause is not obvious:
+
+```powershell
+npm run probe:app       # the run end to end: transport, playback, graph fit
+npm run probe:map       # what the service map actually drew
+npm run probe:events    # the event overlay: rows, focus, overflow
+npm run probe:mobile    # the map field and the labels at a phone width
+```
+
 ## API
 
 | Method | Path | Purpose |

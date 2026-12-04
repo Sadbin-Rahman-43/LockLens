@@ -125,11 +125,22 @@ await page.evaluate(() => {
   if (button) button.click()
 })
 await page.waitForSelector('.map-field')
+await page.waitForSelector('.dock-scrubber')
 await new Promise((r) => setTimeout(r, 1200))
 
-await page.evaluate(() => {
-  const scrub = document.querySelector('.scrubber')
-  if (!scrub) return
+/*
+ * Scrub to the decisive frame.
+ *
+ * A new run starts at tick 1, so the cycle is not on screen until the
+ * timeline is moved to a frame that carries the wait edges. The scrubber
+ * is read back afterwards: a selector that no longer matches would leave
+ * the timeline at tick 1 and silently measure an empty map, so the check
+ * that the scrub took effect is part of the audit rather than an
+ * assumption.
+ */
+const scrubbed = await page.evaluate(() => {
+  const scrub = document.querySelector('.dock-scrubber')
+  if (!scrub) return { ok: false, reason: 'no scrubber found' }
   const max = Number(scrub.getAttribute('max') ?? '1')
   const setter = Object.getOwnPropertyDescriptor(
     window.HTMLInputElement.prototype,
@@ -138,8 +149,23 @@ await page.evaluate(() => {
   setter.call(scrub, String(max))
   scrub.dispatchEvent(new Event('input', { bubbles: true }))
   scrub.dispatchEvent(new Event('change', { bubbles: true }))
+  return { ok: true, max }
 })
+if (!scrubbed.ok) throw new Error(`Could not scrub the timeline: ${scrubbed.reason}`)
 await new Promise((r) => setTimeout(r, 900))
+
+const scrubState = await page.evaluate(() => {
+  const scrub = document.querySelector('.dock-scrubber')
+  const max = Number(scrub?.getAttribute('max') ?? '1')
+  return { value: Number(scrub?.value ?? 0), max }
+})
+console.log(
+  '  scrubbed to    :',
+  scrubState.value,
+  'of',
+  scrubState.max,
+  scrubState.value === scrubState.max ? '' : '(NOT AT THE END)',
+)
 
 const result = await page.evaluate(async () => {
   await document.fonts.ready
@@ -194,6 +220,7 @@ const ok =
   result.focusCards > 0 &&
   result.cyclicEdges > 0 &&
   result.cycleTags > 0 &&
+  scrubState.value === scrubState.max &&
   blocked.length === 0 &&
   errors.length === 0
 
