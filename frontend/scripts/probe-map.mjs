@@ -7,7 +7,7 @@
 
 import { spawn } from 'node:child_process'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { requireChrome } from './browser.mjs'
+import { requireChrome, waitForPage, RUN_HAS_JOBS } from './browser.mjs'
 
 const CHROME = requireChrome()
 const PORT = 9229
@@ -119,11 +119,18 @@ try {
   `)
   await sleep(4000)
 
+  /* The map is measured against a drawn run, so wait for one. */
+  await waitForPage(
+    () => evaluate(RUN_HAS_JOBS),
+    (ready) => ready === true,
+    'the simulation to draw its jobs',
+  )
+
   // Scrub to the tick where the cycle is visible, which is the frame the
   // viewer is meant to land on.
   await evaluate(`
     (() => {
-      const slider = document.querySelector('.scrubber')
+      const slider = document.querySelector('.dock-scrubber')
       if (!slider) return false
       const max = Number(slider.max)
       const setter = Object.getOwnPropertyDescriptor(

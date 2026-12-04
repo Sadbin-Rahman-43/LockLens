@@ -126,3 +126,51 @@ export const HEADLESS_ARGS = [
   '--no-default-browser-check',
   '--disable-gpu',
 ]
+
+/**
+ * Wait until a page satisfies a condition.
+ *
+ * The audits need the application to have drawn something before they
+ * measure it. A fixed sleep is a guess about how long that takes: on a
+ * cold start the first request compiles the modules and the run's round
+ * trip lands well after the guess, so a check reads an empty map and
+ * fails for a reason that has nothing to do with the application. Polling
+ * for the thing being measured keeps the checks honest on a slow machine
+ * as well as a fast one.
+ *
+ * `read` returns the current value of the page; `predicate` decides
+ * whether that value is ready.
+ */
+export async function waitForPage(
+  read,
+  predicate,
+  description,
+  { timeoutMs = 20000, intervalMs = 150 } = {},
+) {
+  const deadline = Date.now() + timeoutMs
+  let last
+  while (Date.now() < deadline) {
+    last = await read()
+    if (predicate(last)) return last
+    await new Promise((resolve) => setTimeout(resolve, intervalMs))
+  }
+  throw new Error(
+    `Timed out after ${timeoutMs}ms waiting for ${description} (last saw ${JSON.stringify(last)})`,
+  )
+}
+
+/**
+ * The condition every audit waits for after starting a run: the map has
+ * drawn its jobs.
+ *
+ * The map is the evidence the audits measure, so the run is ready when
+ * the map has jobs in it.
+ */
+export const RUN_HAS_JOBS = "document.querySelectorAll('.map-node-job').length > 0"
+
+/**
+ * The condition every audit waits for before touching the application:
+ * its controls are on the page.
+ */
+export const APP_IS_LOADED =
+  "document.querySelectorAll('button').length > 0 && document.querySelector('.rail-option') !== null"

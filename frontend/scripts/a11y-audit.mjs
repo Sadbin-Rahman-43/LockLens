@@ -10,7 +10,7 @@
 
 import { spawn } from 'node:child_process'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { requireChrome } from './browser.mjs'
+import { requireChrome, waitForPage, RUN_HAS_JOBS } from './browser.mjs'
 
 const CHROME = requireChrome()
 const PORT = 9226
@@ -116,6 +116,19 @@ try {
     })()
   `)
   await sleep(3000)
+
+  /*
+   * Wait for the run to be on screen before measuring anything.
+   *
+   * The map is the evidence these checks measure, so the run is ready
+   * when the map has drawn its jobs. A fixed wait is a guess about how
+   * long that takes, and on a cold start the guess is wrong.
+   */
+  await waitForPage(
+    () => evaluate(RUN_HAS_JOBS),
+    (ready) => ready === true,
+    'the simulation to draw its jobs',
+  )
 
   const result = await evaluate(`
     (() => {

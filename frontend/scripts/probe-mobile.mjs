@@ -8,7 +8,7 @@
 
 import { spawn } from 'node:child_process'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { requireChrome } from './browser.mjs'
+import { requireChrome, waitForPage, RUN_HAS_JOBS } from './browser.mjs'
 
 const CHROME = requireChrome()
 const PORT = 9232
@@ -110,6 +110,13 @@ try {
     })()
   `)
   await sleep(4500)
+
+  /* The field is measured against a drawn map, so wait for one. */
+  await waitForPage(
+    () => evaluate(RUN_HAS_JOBS),
+    (ready) => ready === true,
+    'the simulation to draw its jobs',
+  )
 
   const probe = await evaluate(`
     (() => {

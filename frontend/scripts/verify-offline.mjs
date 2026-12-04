@@ -129,6 +129,18 @@ await page.waitForSelector('.dock-scrubber')
 await new Promise((r) => setTimeout(r, 1200))
 
 /*
+ * Wait for the run to draw.
+ *
+ * The scrubber is on the page as soon as the run is registered, so
+ * waiting for it is not waiting for the map. The cycle is only on screen
+ * once the map has drawn the jobs, so that is what is waited for.
+ */
+await page.waitForFunction(
+  () => document.querySelectorAll('.map-node-job').length > 0,
+  { timeout: 20000 },
+)
+
+/*
  * Scrub to the decisive frame.
  *
  * A new run starts at tick 1, so the cycle is not on screen until the

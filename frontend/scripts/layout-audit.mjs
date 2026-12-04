@@ -11,7 +11,7 @@
 
 import { spawn } from 'node:child_process'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { requireChrome } from './browser.mjs'
+import { requireChrome, waitForPage, RUN_HAS_JOBS } from './browser.mjs'
 
 const CHROME = requireChrome()
 const APP = 'http://localhost:5173'
@@ -248,6 +248,19 @@ try {
     })()
   `)
   await sleep(2500)
+
+  /*
+   * Wait for the run to draw before measuring the layout.
+   *
+   * The audit below measures the map at several widths, and a map that
+   * has not drawn yet measures as empty. Waiting for the jobs to appear
+   * keeps a slow or cold start from being reported as a layout fault.
+   */
+  await waitForPage(
+    () => evaluate(RUN_HAS_JOBS),
+    (ready) => ready === true,
+    'the simulation to draw its jobs',
+  )
 
   const ran = await evaluate(
     `document.querySelectorAll('.map-node-job').length`,

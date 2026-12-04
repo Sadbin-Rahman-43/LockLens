@@ -13,7 +13,7 @@ import { spawn } from 'node:child_process'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { requireChrome } from './browser.mjs'
+import { requireChrome, waitForPage, RUN_HAS_JOBS } from './browser.mjs'
 
 const CHROME = requireChrome()
 const PORT = 9227
@@ -193,6 +193,13 @@ async function main() {
       })()
     `)
     await sleep(4000)
+
+    /* The captures are only worth taking once the map has drawn. */
+    await waitForPage(
+      () => evaluate(RUN_HAS_JOBS),
+      (ready) => ready === true,
+      'the simulation to draw its jobs',
+    )
     await freeze()
     console.log('capturing: unrestricted run')
     await shoot('02-unrestricted')

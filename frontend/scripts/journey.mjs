@@ -97,6 +97,25 @@ try {
     return result.result.value
   }
 
+  /**
+   * Wait until the page satisfies a condition.
+   *
+   * A fixed sleep is a guess about how long the app needs. On a cold start
+   * the first request compiles the modules and the run's round trip lands
+   * well after the guess, so the checks read an empty map and fail for a
+   * reason that has nothing to do with the app. Polling for the thing the
+   * test is actually about keeps the check honest on a slow machine as well
+   * as a fast one.
+   */
+  const waitFor = async (expression, description, timeoutMs = 20000) => {
+    const deadline = Date.now() + timeoutMs
+    while (Date.now() < deadline) {
+      if (await evaluate(expression)) return true
+      await sleep(150)
+    }
+    throw new Error(`Timed out after ${timeoutMs}ms waiting for ${description}`)
+  }
+
   /** A real mouse click at a point on the page. */
   const clickAt = async (x, y) => {
     await pageSend('Input.dispatchMouseEvent', {
@@ -181,6 +200,12 @@ try {
   await pageSend('Page.navigate', { url: URL })
   await sleep(3000)
 
+  /* The app is up when its controls are on the page. */
+  await waitFor(
+    "document.querySelectorAll('button').length > 0 && document.querySelector('.rail-option') !== null",
+    'the application to load',
+  )
+
   console.log('\n=== RUNNING THE SIMULATION ===')
 
   await evaluate(`
@@ -191,6 +216,18 @@ try {
     })()
   `)
   await sleep(4500)
+
+  /*
+   * Wait for the run to actually be on screen.
+   *
+   * The map is the evidence, so the run is ready when the map has jobs in
+   * it. Waiting for that rather than for a length of time keeps the check
+   * from reading a half-drawn map on a slow or cold start.
+   */
+  await waitFor(
+    "document.querySelectorAll('.map-node-job').length > 0",
+    'the simulation to draw its jobs',
+  )
 
   const afterRun = await evaluate(`
     (() => ({
