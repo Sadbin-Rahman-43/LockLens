@@ -165,12 +165,17 @@ export async function waitForPage(
  *
  * The map is the evidence the audits measure, so the run is ready when
  * the map has jobs in it.
+ *
+ * The condition is written as an expression the DevTools protocol can
+ * return a value for. A bare statement evaluates to nothing, which reads
+ * as "not ready" forever.
  */
-export const RUN_HAS_JOBS = "document.querySelectorAll('.map-node-job').length > 0"
+export const RUN_HAS_JOBS =
+  "(() => document.querySelectorAll('.map-node-job').length > 0)()"
 
 /**
  * The condition every audit waits for before touching the application:
  * its controls are on the page.
  */
 export const APP_IS_LOADED =
-  "document.querySelectorAll('button').length > 0 && document.querySelector('.rail-option') !== null"
+  "(() => document.querySelectorAll('button').length > 0 && document.querySelector('.rail-option') !== null)()"

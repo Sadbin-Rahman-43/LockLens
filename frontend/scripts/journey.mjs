@@ -8,7 +8,7 @@
 
 import { spawn } from 'node:child_process'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { requireChrome } from './browser.mjs'
+import { requireChrome, RUN_HAS_JOBS, APP_IS_LOADED } from './browser.mjs'
 
 const CHROME = requireChrome()
 const PORT = 9231
@@ -201,10 +201,7 @@ try {
   await sleep(3000)
 
   /* The app is up when its controls are on the page. */
-  await waitFor(
-    "document.querySelectorAll('button').length > 0 && document.querySelector('.rail-option') !== null",
-    'the application to load',
-  )
+  await waitFor(APP_IS_LOADED, 'the application to load')
 
   console.log('\n=== RUNNING THE SIMULATION ===')
 
@@ -224,10 +221,7 @@ try {
    * it. Waiting for that rather than for a length of time keeps the check
    * from reading a half-drawn map on a slow or cold start.
    */
-  await waitFor(
-    "document.querySelectorAll('.map-node-job').length > 0",
-    'the simulation to draw its jobs',
-  )
+  await waitFor(RUN_HAS_JOBS, 'the simulation to draw its jobs')
 
   const afterRun = await evaluate(`
     (() => ({
