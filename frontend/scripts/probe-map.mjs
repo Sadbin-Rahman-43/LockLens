@@ -152,13 +152,20 @@ try {
       const nodes = [...document.querySelectorAll('.map-node')].map(n => {
         const r = n.getBoundingClientRect()
         const pill = n.querySelector('.map-node-name')
-        const circle = n.querySelector('.map-node-circle')
+        const card = n.querySelector('.map-node-card')
+        const icon = n.querySelector('.map-node-icon')
+        const badge = n.querySelector('.map-node-status')
+        const statusText = n.querySelector('.map-node-status-text')
         return {
           cls: n.getAttribute('class'),
           pill: pill ? pill.textContent : null,
+          icon: icon ? icon.textContent : null,
+          status: statusText ? statusText.textContent : null,
+          hasBadge: Boolean(badge),
           x: Math.round(r.left - (sr ? sr.left : 0) + r.width / 2),
           y: Math.round(r.top - (sr ? sr.top : 0) + r.height / 2),
-          r: circle ? Math.round(Number(circle.getAttribute('r'))) : null,
+          // The card's half-width, used for the overlap checks below.
+          r: card ? Math.round(Number(card.getAttribute('width')) / 2) : null,
         }
       })
 
@@ -188,13 +195,13 @@ try {
       )
 
       /*
-       * The real test of the layout is whether the name pills overlap.
+       * The real test of the layout is whether the cards overlap.
        *
-       * The pill rectangles are measured from the page, not guessed from
-       * the node positions, because a pill is wider than the node it
-       * names and two nodes can be far apart while their pills touch.
+       * The card rectangles are measured from the page, not guessed from
+       * the node positions, because a card is wider than the node it
+       * names and two nodes can be far apart while their cards touch.
        */
-      const pills = [...document.querySelectorAll('.map-node-pill-bg')].map(rect => {
+      const pills = [...document.querySelectorAll('.map-node-card')].map(rect => {
         const r = rect.getBoundingClientRect()
         const owner = rect.closest('.map-node')
         const text = owner ? owner.querySelector('.map-node-name') : null
@@ -252,7 +259,8 @@ try {
       const nodeTransforms = [...document.querySelectorAll('.map-node')].map(n => ({
         pill: n.querySelector('.map-node-name')?.textContent ?? null,
         transform: n.getAttribute('transform'),
-        radius: n.querySelector('.map-node-circle')?.getAttribute('r') ?? null,
+        width: n.querySelector('.map-node-card')?.getAttribute('width') ?? null,
+        height: n.querySelector('.map-node-card')?.getAttribute('height') ?? null,
       }))
 
       return {

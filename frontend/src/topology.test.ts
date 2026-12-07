@@ -1,12 +1,16 @@
 /**
- * The circular topology of the service map.
+ * The semantic tier layout of the service map.
  *
  * The map is read at a glance, so the geometry has to hold up without the
  * viewer having to scroll or zoom. The rules that make that possible are
- * asserted here rather than left to the eye: the locks sit inwards of the
- * jobs that want them, the nodes keep their place between ticks, the
- * labels never land on one another, and every tick's events are turned
- * into something the map can show.
+ * asserted here rather than left to the eye:
+ *
+ *   - every node is a card of the same shape, and the cards never overlap
+ *   - the tiers are in order, and a node keeps its place from tick to tick
+ *   - the cycle is marked on the nodes that are in it
+ *   - the edges reach the edge of the cards rather than their centres
+ *
+ * The tiers themselves are asserted in `topology.tiers.test.ts`.
  */
 
 import assert from 'node:assert/strict'
@@ -14,62 +18,16 @@ import { describe, it } from 'node:test'
 
 import {
   activityFor,
+  cardEdgePoint,
   pillLabel,
   pillWidth,
   topologyLayout,
-  RING_SQUASH,
+  CARD_HEIGHT,
+  MIN_CARD_WIDTH,
   type Topology,
   type TopologyNode,
 } from './topology.ts'
 import type { JobSnapshot, TickSnapshot, WaitEdge } from './types.ts'
-
-/** The width a name pill takes for a given name. */
-const PILL_WIDTH_PER_CHAR = 9.6
-const PILL_PADDING = 22
-
-/** The width of the pill that carries a name. */
-function expectedPillWidth(name: string): number {
-  return Math.max(
-    Math.round(name.length * PILL_WIDTH_PER_CHAR + PILL_PADDING),
-    0,
-  )
-}
-
-/**
- * The rectangle a name pill covers, in map coordinates.
- *
- * The pill is centred on the node and pushed away from the middle of the
- * map by the node radius and the gap under it.
- */
-function pillRect(node: TopologyNode): {
-  left: number
-  right: number
-  top: number
-  bottom: number
-} {
-  const half = pillWidth(node.shortName) / 2
-  const offset = node.radius + 10
-
-  // A sideways pill sits beside the circle; the others sit above or below.
-  if (node.labelSide === 'left' || node.labelSide === 'right') {
-    const centreX =
-      node.position.x + (node.labelSide === 'left' ? -offset - half : offset + half)
-    return {
-      left: centreX - half,
-      right: centreX + half,
-      top: node.position.y - 15,
-      bottom: node.position.y + 15,
-    }
-  }
-
-  const centreY = node.position.y + (node.labelSide === 'down' ? offset : -offset)
-  return {
-    left: node.position.x - half,
-    right: node.position.x + half,
-    top: centreY - 15,
-    bottom: centreY + 15,
-  }
-}
 
 /** Every node on the map, whether it is a job or a lock. */
 function allNodes(layout: Topology): TopologyNode[] {
@@ -112,8 +70,8 @@ function deadlockSnapshot(): TickSnapshot {
       { job_id: 'Replica EU', state: 'BLOCKED', waiting_for: 'Replica APAC' },
       { job_id: 'Replica APAC', state: 'BLOCKED', waiting_for: 'Replica US' },
       { job_id: 'Replica US', state: 'BLOCKED', waiting_for: 'Replica EU' },
-      { job_id: 'Log compactor', state: 'READY' },
-      { job_id: 'Cluster monitor', state: 'READY' },
+      { job_id: 'Log compactor', state: 'READY', role: 'compactor' },
+      { job_id: 'Cluster monitor', state: 'READY', role: 'monitor' },
     ],
     [
       {
@@ -145,7 +103,30 @@ const RESOURCE_NAMES = {
   'seg-3': 'WAL segment 3',
 }
 
+const RESOURCE_KINDS = {
+  'seg-1': 'log_segment',
+  'seg-2': 'log_segment',
+  'seg-3': 'log_segment',
+}
+
 const CYCLE = ['Replica EU', 'Replica APAC', 'Replica US']
+
+/**
+ * The rectangle a card covers, in map coordinates.
+ */
+function cardRect(node: TopologyNode): {
+  left: number
+  right: number
+  top: number
+  bottom: number
+} {
+  return {
+    left: node.position.x - node.cardWidth / 2,
+    right: node.position.x + node.cardWidth / 2,
+    top: node.position.y - node.cardHeight / 2,
+    bottom: node.position.y + node.cardHeight / 2,
+  }
+}
 
 /* ------------------------------------------------------------------ */
 /* The two kinds of node                                               */
@@ -164,79 +145,72 @@ describe('topology node kinds', () => {
     assert.equal(layout.resources.length, 3)
   })
 
-  it('puts the locks inwards of the jobs that want them', () => {
+  it('gives every node the same height', () => {
     const layout = topologyLayout(
       deadlockSnapshot(),
       ['seg-1', 'seg-2', 'seg-3'],
       RESOURCE_NAMES,
       CYCLE,
+      RESOURCE_KINDS,
     )
 
-    /*
-     * The rings are ellipses, so the distance from the centre is measured
-     * on the ellipse: a point is on it when (x/rx)² + (y/ry)² is 1.
-     *
-     * Both are measured against the job ring, because the question is
-     * whether a lock sits inwards of the jobs rather than how far round
-     * its own ring it is.
-     */
-    const onJobRing = (node: TopologyNode) =>
-      Math.sqrt(
-        (node.position.x / layout.jobRadius) ** 2 +
-          (node.position.y / (layout.jobRadius * RING_SQUASH)) ** 2,
+    for (const node of allNodes(layout)) {
+      assert.equal(
+        node.cardHeight,
+        CARD_HEIGHT,
+        `${node.id} is ${node.cardHeight} tall`,
       )
-
-    const jobRadius = onJobRing(layout.jobs[0])
-    const lockRadius = onJobRing(layout.resources[0])
-
-    assert.ok(
-      lockRadius < jobRadius,
-      `locks sit at ${lockRadius.toFixed(2)} and jobs at ${jobRadius.toFixed(2)}`,
-    )
+    }
   })
 
-  it('gives a job a bigger circle than a lock', () => {
+  it('gives every node an icon, a name and a status badge', () => {
     const layout = topologyLayout(
       deadlockSnapshot(),
       ['seg-1', 'seg-2', 'seg-3'],
       RESOURCE_NAMES,
       CYCLE,
+      RESOURCE_KINDS,
+    )
+
+    for (const node of allNodes(layout)) {
+      assert.ok(node.icon.length > 0, `${node.id} has no icon`)
+      assert.ok(node.shortName.length > 0, `${node.id} has no name`)
+      assert.ok(node.statusText.length > 0, `${node.id} has no status`)
+    }
+  })
+
+  it('tells a job and a lock apart by their icons', () => {
+    const layout = topologyLayout(
+      deadlockSnapshot(),
+      ['seg-1', 'seg-2', 'seg-3'],
+      RESOURCE_NAMES,
+      CYCLE,
+      RESOURCE_KINDS,
+    )
+
+    const job = layout.jobs[0]
+    const lock = layout.resources[0]
+
+    assert.notEqual(job.icon, lock.icon)
+  })
+
+  it('gives a job a bigger card than an idle lock', () => {
+    const layout = topologyLayout(
+      deadlockSnapshot(),
+      ['seg-1', 'seg-2', 'seg-3', 'seg-4'],
+      { ...RESOURCE_NAMES, 'seg-4': 'Disk group A' },
+      CYCLE,
+      RESOURCE_KINDS,
     )
 
     const job = layout.jobs.find((node) => node.inCycle)
-    const lock = layout.resources.find((node) => node.inCycle)
-    assert.ok(job && lock, 'the fixture has no cycle members')
+    const lock = layout.resources.find((node) => node.id === 'seg-4')
+    assert.ok(job && lock, 'the fixture is missing a node')
 
     assert.ok(
       job.radius > lock.radius,
-      `the cycle job is ${job.radius} and the cycle lock is ${lock.radius}`,
+      `the cycle job is ${job.radius} and the idle lock is ${lock.radius}`,
     )
-  })
-
-  it('keeps every lock on one ring', () => {
-    const layout = topologyLayout(
-      deadlockSnapshot(),
-      ['seg-1', 'seg-2', 'seg-3'],
-      RESOURCE_NAMES,
-      CYCLE,
-    )
-
-    /*
-     * The rings are ellipses, so the distance from the centre is measured
-     * on the ellipse rather than as a straight line.
-     */
-    const rx = layout.resourceRadius
-    const ry = layout.resourceRadius * RING_SQUASH
-
-    const radii = layout.resources.map(
-      (node) =>
-        Math.sqrt(
-          (node.position.x / rx) ** 2 + (node.position.y / ry) ** 2,
-        ),
-    )
-
-    const spread = Math.max(...radii) - Math.min(...radii)
-    assert.ok(spread < 0.01, `the locks are spread over ${spread.toFixed(3)}`)
   })
 })
 
@@ -276,49 +250,11 @@ describe('topology stable positions', () => {
     }
   })
 
-  it('keeps the quiet jobs on the quiet arc', () => {
-    /*
-     * The jobs that are not part of the conflict belong together at the
-     * bottom, so the picture has a shape rather than being a scatter.
-     */
-    const layout = topologyLayout(
-      deadlockSnapshot(),
-      ['seg-1', 'seg-2', 'seg-3'],
-      RESOURCE_NAMES,
-      CYCLE,
-    )
-
-    for (const job of layout.jobs) {
-      if (job.inCycle || job.state === 'BLOCKED') continue
-      assert.ok(
-        job.position.y > 0,
-        `${job.shortName} is not in the lower half of the map`,
-      )
-    }
-  })
-
-  it('keeps the conflict together on the upper arc', () => {
-    const layout = topologyLayout(
-      deadlockSnapshot(),
-      ['seg-1', 'seg-2', 'seg-3'],
-      RESOURCE_NAMES,
-      CYCLE,
-    )
-
-    for (const job of layout.jobs) {
-      if (!job.inCycle) continue
-      assert.ok(
-        job.position.y < 0,
-        `${job.shortName} is not in the upper half of the map`,
-      )
-    }
-  })
-
   it('keeps a job in the same place when the cycle forms', () => {
     /*
-     * The cycle must not reorder the jobs that are already on the
-     * conflicting arc. If it did, the loop would spread apart on the tick
-     * it forms and the viewer would lose track of which node is which.
+     * The cycle must not reorder the jobs that are already in the
+     * drawing. If it did, the loop would spread apart on the tick it
+     * forms and the viewer would lose track of which node is which.
      */
     const before = topologyLayout(
       deadlockSnapshot(),
@@ -348,89 +284,17 @@ describe('topology stable positions', () => {
     }
   })
 
-  it('keeps a lock in the same place when the conflict reaches it', () => {
-    /*
-     * The guarantee is about one workload: a lock that somebody starts
-     * waiting for changes size and colour, but it must not move around
-     * the ring. The workload itself is the same in both frames here — the
-     * same three locks exist — and only the wait edges differ.
-     *
-     * The lock does change *radius* when the conflict reaches it: it
-     * comes inwards towards the middle of the drawing, where the loop it
-     * belongs to is. What must not change is its bearing, because that is
-     * what the viewer navigates by.
-     */
-    const quiet = makeSnapshot(
-      [
-        { job_id: 'Replica EU', state: 'RUNNING' },
-        { job_id: 'Replica APAC', state: 'READY' },
-      ],
-      [],
-      { 'seg-1': 'Replica EU', 'seg-2': null, 'seg-3': null },
-    )
-    const contended = makeSnapshot(
-      [
-        { job_id: 'Replica EU', state: 'BLOCKED' },
-        { job_id: 'Replica APAC', state: 'READY' },
-      ],
-      [
-        {
-          requester: 'Replica EU',
-          holder: 'Replica APAC',
-          resource_id: 'seg-1',
-          tick: 1,
-        },
-      ],
-      { 'seg-1': 'Replica EU', 'seg-2': null, 'seg-3': null },
-    )
-
-    const before = topologyLayout(
-      quiet,
-      ['seg-1', 'seg-2', 'seg-3'],
-      RESOURCE_NAMES,
-      [],
-      {},
-      false,
-      true,
-      ['seg-1'],
-    )
-    const after = topologyLayout(
-      contended,
-      ['seg-1', 'seg-2', 'seg-3'],
-      RESOURCE_NAMES,
-      [],
-      {},
-      false,
-      true,
-      ['seg-1'],
-    )
-
-    const earlier = before.resources.find((node) => node.id === 'seg-1')
-    const later = after.resources.find((node) => node.id === 'seg-1')
-
-    assert.ok(earlier && later, 'the lock went missing')
-
-    /*
-     * The bearing is what has to hold. The distance from the centre may
-     * change, because a lock that the conflict has reached moves inwards
-     * towards the loop.
-     */
-    const bearingOf = (node: { x: number; y: number }) =>
-      Math.atan2(node.y, node.x)
-    assert.equal(
-      bearingOf(later.position),
-      bearingOf(earlier.position),
-      'the lock moved around the ring',
-    )
-  })
-
   it('keeps a lock in the same place across the whole run', () => {
     /*
      * The strongest form of the guarantee: the locks the run contends for
      * are named up front, and a lock's place never changes because of
      * what a particular tick is doing.
+     *
+     * The contended set is no longer an input — the bands are ordered by
+     * identity, so a lock's place cannot move because of the conflict —
+     * but the two frames below still differ only in what the tick is
+     * doing, which is what the guarantee is about.
      */
-    const contended = ['seg-1', 'seg-2', 'seg-3']
 
     const quiet = topologyLayout(
       makeSnapshot([
@@ -443,7 +307,6 @@ describe('topology stable positions', () => {
       {},
       false,
       true,
-      contended,
     )
 
     const busy = topologyLayout(
@@ -468,7 +331,6 @@ describe('topology stable positions', () => {
       {},
       false,
       true,
-      contended,
     )
 
     for (const lock of busy.resources) {
@@ -487,12 +349,7 @@ describe('topology stable positions', () => {
     }
   })
 
-  it('keeps the locks in place when the idle ones are hidden', () => {    /*
-     * Hiding the idle locks is a display filter, not a change to the
-     * workload. The locks that remain must not be squeezed together or
-     * spread apart by it, so they keep the places the full workload gave
-     * them.
-     */
+  it('keeps the locks in place when the idle ones are hidden', () => {
     const full = topologyLayout(
       deadlockSnapshot(),
       ['seg-1', 'seg-2', 'seg-3', 'seg-4'],
@@ -525,7 +382,7 @@ describe('topology stable positions', () => {
 /* ------------------------------------------------------------------ */
 
 describe('topology node sizing', () => {
-  it('makes the cycle members the biggest circles', () => {
+  it('makes the cycle members the biggest', () => {
     const layout = topologyLayout(
       deadlockSnapshot(),
       ['seg-1', 'seg-2', 'seg-3'],
@@ -701,24 +558,33 @@ describe('topology conflict', () => {
 })
 
 /* ------------------------------------------------------------------ */
-/* The name pills                                                      */
+/* The cards                                                           */
 /* ------------------------------------------------------------------ */
 
-describe('topology name pills', () => {
-  it('never puts two name pills on top of one another', () => {
+describe('topology cards', () => {
+  it('never puts two cards on top of one another', () => {
     const layout = topologyLayout(
       deadlockSnapshot(),
-      ['seg-1', 'seg-2', 'seg-3'],
-      RESOURCE_NAMES,
+      ['seg-1', 'seg-2', 'seg-3', 'disk-a', 'repl-lock'],
+      {
+        ...RESOURCE_NAMES,
+        'disk-a': 'Disk group A',
+        'repl-lock': 'Replication lock',
+      },
       CYCLE,
+      {
+        ...RESOURCE_KINDS,
+        'disk-a': 'disk',
+        'repl-lock': 'replication_lock',
+      },
     )
 
-    const pills = allNodes(layout).map((node) => ({ node, rect: pillRect(node) }))
+    const rects = allNodes(layout).map((node) => ({ node, rect: cardRect(node) }))
 
-    for (let i = 0; i < pills.length; i += 1) {
-      for (let j = i + 1; j < pills.length; j += 1) {
-        const a = pills[i]
-        const b = pills[j]
+    for (let i = 0; i < rects.length; i += 1) {
+      for (let j = i + 1; j < rects.length; j += 1) {
+        const a = rects[i]
+        const b = rects[j]
         const dx =
           Math.min(a.rect.right, b.rect.right) - Math.max(a.rect.left, b.rect.left)
         const dy =
@@ -726,197 +592,84 @@ describe('topology name pills', () => {
 
         assert.ok(
           dx <= 0 || dy <= 0,
-          `the pills for ${a.node.shortName} and ${b.node.shortName} overlap`,
+          `the cards for ${a.node.shortName} and ${b.node.shortName} overlap`,
         )
       }
     }
   })
 
-  it('never puts a name pill on top of another node', () => {
-    const layout = topologyLayout(
-      deadlockSnapshot(),
-      ['seg-1', 'seg-2', 'seg-3'],
-      RESOURCE_NAMES,
-      CYCLE,
-    )
-
-    const pills = allNodes(layout).map((node) => ({ node, rect: pillRect(node) }))
-
-    for (const { node, rect } of pills) {
-      for (const other of allNodes(layout)) {
-        if (other.id === node.id) continue
-        const dx =
-          Math.min(rect.right, other.position.x + other.radius) -
-          Math.max(rect.left, other.position.x - other.radius)
-        const dy =
-          Math.min(rect.bottom, other.position.y + other.radius) -
-          Math.max(rect.top, other.position.y - other.radius)
-
-        assert.ok(
-          dx <= 0 || dy <= 0,
-          `the pill for ${node.shortName} covers ${other.shortName}`,
-        )
-      }
-    }
-  })
-
-  it('sends the job pills away from the middle of the map', () => {
-    const layout = topologyLayout(
-      deadlockSnapshot(),
-      ['seg-1', 'seg-2', 'seg-3'],
-      RESOURCE_NAMES,
-      CYCLE,
-    )
-
-    for (const node of layout.jobs) {
-      const above = node.position.y < 0
-      const expected = above ? 'up' : 'down'
-      assert.equal(
-        node.labelSide,
-        expected,
-        `${node.shortName} sends its pill the wrong way`,
-      )
-    }
-  })
-
-  it('sends the lock pills towards the middle, clear of the job ring', () => {
-    const layout = topologyLayout(
-      deadlockSnapshot(),
-      ['seg-1', 'seg-2', 'seg-3'],
-      RESOURCE_NAMES,
-      CYCLE,
-    )
-
-    for (const node of layout.resources) {
-      const above = node.position.y < 0
-      const expected = above ? 'down' : 'up'
-      assert.equal(
-        node.labelSide,
-        expected,
-        `${node.shortName} sends its pill the wrong way`,
-      )
-    }
-  })
-
-  it('sizes the pill from the text it carries', () => {
-    assert.equal(pillWidth('APAC'), expectedPillWidth('APAC'))
+  it('sizes the card from the text it carries', () => {
     assert.ok(pillWidth('a longer name') > pillWidth('short'))
   })
 
-  it('keeps the pills of several idle locks apart', () => {
-    /*
-     * Two quiet locks with long names on the same small ring is the case
-     * that puts their pills on top of one another, so it is checked
-     * directly rather than only through the deadlock fixture.
-     */
-    const layout = topologyLayout(
-      deadlockSnapshot(),
-      ['seg-1', 'seg-2', 'seg-3', 'seg-4', 'seg-5'],
-      {
-        ...RESOURCE_NAMES,
-        'seg-4': 'Disk group A',
-        'seg-5': 'Replication lock',
-      },
-      CYCLE,
-    )
-
-    const idle = layout.resources.filter((node) => !node.emphasised)
-    assert.ok(idle.length >= 2, 'the fixture has no idle locks')
-
-    const rects = idle.map((node) => ({ node, rect: pillRect(node) }))
-
-    for (let i = 0; i < rects.length; i += 1) {
-      for (let j = i + 1; j < rects.length; j += 1) {
-        const a = rects[i]
-        const b = rects[j]
-        const dx =
-          Math.min(a.rect.right, b.rect.right) - Math.max(a.rect.left, b.rect.left)
-        const dy =
-          Math.min(a.rect.bottom, b.rect.bottom) - Math.max(a.rect.top, b.rect.top)
-
-        assert.ok(
-          dx <= 0 || dy <= 0,
-          `the pills for ${a.node.shortName} and ${b.node.shortName} overlap`,
-        )
-      }
-    }
+  it('never makes a card narrower than its icon and badge', () => {
+    assert.ok(pillWidth('') >= MIN_CARD_WIDTH)
   })
 
-  it('keeps the pills of the locks apart in the real workload', () => {
-    /*
-     * The run the console actually shows has five locks with long names,
-     * three of which are the ones the deadlock is over. This is the case
-     * that was breaking: the pills of two neighbouring locks met.
-     */
+  it('gives every card a width that fits its name', () => {
     const layout = topologyLayout(
       deadlockSnapshot(),
-      ['seg-1', 'seg-2', 'seg-3', 'disk-a', 'repl-lock'],
-      {
-        ...RESOURCE_NAMES,
-        'disk-a': 'Disk group A',
-        'repl-lock': 'Replication lock',
-      },
+      ['seg-1', 'seg-2', 'seg-3'],
+      RESOURCE_NAMES,
       CYCLE,
+      RESOURCE_KINDS,
     )
 
-    const rects = layout.resources.map((node) => ({
-      node,
-      rect: pillRect(node),
-    }))
-
-    for (let i = 0; i < rects.length; i += 1) {
-      for (let j = i + 1; j < rects.length; j += 1) {
-        const a = rects[i]
-        const b = rects[j]
-        const dx =
-          Math.min(a.rect.right, b.rect.right) - Math.max(a.rect.left, b.rect.left)
-        const dy =
-          Math.min(a.rect.bottom, b.rect.bottom) - Math.max(a.rect.top, b.rect.top)
-
-        assert.ok(
-          dx <= 0 || dy <= 0,
-          `the pills for ${a.node.shortName} and ${b.node.shortName} overlap`,
-        )
-      }
+    for (const node of allNodes(layout)) {
+      assert.ok(
+        node.cardWidth >= node.shortName.length * 7.6,
+        `${node.id} is too narrow for its name`,
+      )
     }
   })
+})
 
-  it('keeps the pills of the jobs and the locks apart', () => {
+/* ------------------------------------------------------------------ */
+/* The edges                                                           */
+/* ------------------------------------------------------------------ */
+
+describe('topology edges', () => {
+  it('reaches the edge of a card rather than its centre', () => {
     /*
-     * A lock in the middle of the drawing and a job on the outer ring can
-     * end up with their pills on top of one another, because the inner
-     * ring is close enough to the outer one for the pills to reach.
+     * A line that stopped at the centre of a card would disappear under
+     * it, and the arrowhead would be lost.
      */
+    const point = cardEdgePoint(
+      { x: 0, y: 0 },
+      { x: 200, y: 0 },
+      100,
+      34,
+    )
+
+    assert.equal(point.x, 50)
+    assert.equal(point.y, 0)
+  })
+
+  it('reaches the top or bottom edge of a card on a steep line', () => {
+    const point = cardEdgePoint(
+      { x: 0, y: 0 },
+      { x: 10, y: 200 },
+      100,
+      34,
+    )
+
+    assert.equal(point.y, 17)
+    assert.ok(point.x > 0 && point.x < 10)
+  })
+
+  it('gives every edge the size of the cards it joins', () => {
     const layout = topologyLayout(
       deadlockSnapshot(),
-      ['seg-1', 'seg-2', 'seg-3', 'disk-a', 'repl-lock'],
-      {
-        ...RESOURCE_NAMES,
-        'disk-a': 'Disk group A',
-        'repl-lock': 'Replication lock',
-      },
+      ['seg-1', 'seg-2', 'seg-3'],
+      RESOURCE_NAMES,
       CYCLE,
     )
 
-    const rects = allNodes(layout).map((node) => ({
-      node,
-      rect: pillRect(node),
-    }))
-
-    for (let i = 0; i < rects.length; i += 1) {
-      for (let j = i + 1; j < rects.length; j += 1) {
-        const a = rects[i]
-        const b = rects[j]
-        const dx =
-          Math.min(a.rect.right, b.rect.right) - Math.max(a.rect.left, b.rect.left)
-        const dy =
-          Math.min(a.rect.bottom, b.rect.bottom) - Math.max(a.rect.top, b.rect.top)
-
-        assert.ok(
-          dx <= 0 || dy <= 0,
-          `the pills for ${a.node.shortName} and ${b.node.shortName} overlap`,
-        )
-      }
+    for (const edge of layout.edges) {
+      assert.ok(edge.fromWidth > 0, `${edge.id} has no source width`)
+      assert.ok(edge.toWidth > 0, `${edge.id} has no target width`)
+      assert.ok(edge.fromHeight > 0, `${edge.id} has no source height`)
+      assert.ok(edge.toHeight > 0, `${edge.id} has no target height`)
     }
   })
 })
@@ -924,131 +677,6 @@ describe('topology name pills', () => {
 /* ------------------------------------------------------------------ */
 /* The filters                                                         */
 /* ------------------------------------------------------------------ */
-
-describe('topology ring split', () => {
-  /*
-   * The five locks of the real workload: three the run fights over and two
-   * that are only context.
-   */
-  const REAL_NAMES = {
-    'log-1': 'WAL segment 1',
-    'log-2': 'WAL segment 2',
-    'log-3': 'WAL segment 3',
-    'disk-a': 'Disk group A',
-    'repl-lock': 'Replication lock',
-  }
-
-  const REAL_CYCLE = ['replica-apac', 'replica-eu', 'replica-us']
-
-  function realSnapshot(): TickSnapshot {
-    return makeSnapshot(
-      [
-        { job_id: 'replica-apac', state: 'BLOCKED', waiting_for: 'replica-eu' },
-        { job_id: 'replica-eu', state: 'BLOCKED', waiting_for: 'replica-us' },
-        { job_id: 'replica-us', state: 'BLOCKED', waiting_for: 'replica-apac' },
-        { job_id: 'log-compactor', state: 'READY' },
-        { job_id: 'cluster-monitor', state: 'READY' },
-      ],
-      [
-        {
-          requester: 'replica-apac',
-          holder: 'replica-eu',
-          resource_id: 'log-1',
-          tick: 19,
-        },
-        {
-          requester: 'replica-eu',
-          holder: 'replica-us',
-          resource_id: 'log-3',
-          tick: 19,
-        },
-        {
-          requester: 'replica-us',
-          holder: 'replica-apac',
-          resource_id: 'log-2',
-          tick: 19,
-        },
-      ],
-      {
-        'log-1': 'replica-eu',
-        'log-3': 'replica-apac',
-        'log-2': 'replica-us',
-      },
-    )
-  }
-
-  const ALL_LOCKS = ['log-1', 'log-2', 'log-3', 'disk-a', 'repl-lock']
-
-  it('puts the contended locks on the upper arc and the idle ones below', () => {
-    const layout = topologyLayout(
-      realSnapshot(),
-      ALL_LOCKS,
-      REAL_NAMES,
-      REAL_CYCLE,
-      {},
-      false,
-      true,
-      ['log-1', 'log-2', 'log-3'],
-    )
-
-    const lock = (id: string) =>
-      allNodes(layout).find((node) => node.id === id) as TopologyNode
-
-    for (const id of ['log-1', 'log-2', 'log-3']) {
-      assert.ok(
-        lock(id).position.y < 0,
-        `${id} should sit on the upper arc, at y ${lock(id).position.y}`,
-      )
-    }
-
-    for (const id of ['disk-a', 'repl-lock']) {
-      assert.ok(
-        lock(id).position.y > 0,
-        `${id} should sit on the lower arc, at y ${lock(id).position.y}`,
-      )
-    }
-  })
-
-  it('keeps the idle locks further out than the contended ones', () => {
-    const layout = topologyLayout(
-      realSnapshot(),
-      ALL_LOCKS,
-      REAL_NAMES,
-      REAL_CYCLE,
-      {},
-      false,
-      true,
-      ['log-1', 'log-2', 'log-3'],
-    )
-
-    const radiusOf = (id: string) => {
-      const node = allNodes(layout).find((n) => n.id === id) as TopologyNode
-      return Math.hypot(node.position.x, node.position.y)
-    }
-
-    assert.ok(radiusOf('disk-a') > radiusOf('log-1'))
-    assert.ok(radiusOf('repl-lock') > radiusOf('log-1'))
-  })
-
-  it('falls back to the locks waited for on this tick when the run set is empty', () => {
-    const layout = topologyLayout(
-      realSnapshot(),
-      ALL_LOCKS,
-      REAL_NAMES,
-      REAL_CYCLE,
-      {},
-      false,
-      true,
-      [],
-    )
-
-    const lock = (id: string) =>
-      allNodes(layout).find((node) => node.id === id) as TopologyNode
-
-    assert.ok(lock('log-1').position.y < 0)
-    assert.ok(lock('disk-a').position.y > 0)
-  })
-})
 
 describe('topology filters', () => {
   it('drops the quiet jobs when only the conflict is asked for', () => {
@@ -1113,7 +741,7 @@ describe('topology filters', () => {
 /* ------------------------------------------------------------------ */
 
 describe('topology bounds', () => {
-  it('covers every node and its label pill', () => {
+  it('covers every node and its card', () => {
     const layout = topologyLayout(
       deadlockSnapshot(),
       ['seg-1', 'seg-2', 'seg-3'],
@@ -1122,23 +750,23 @@ describe('topology bounds', () => {
     )
 
     for (const node of allNodes(layout)) {
-      const rect = pillRect(node)
+      const rect = cardRect(node)
 
       assert.ok(
         rect.left >= layout.bounds.minX,
-        `the pill for ${node.shortName} reaches past the left of the bounds`,
+        `the card for ${node.shortName} reaches past the left of the bounds`,
       )
       assert.ok(
         rect.right <= layout.bounds.maxX,
-        `the pill for ${node.shortName} reaches past the right of the bounds`,
+        `the card for ${node.shortName} reaches past the right of the bounds`,
       )
       assert.ok(
         rect.top >= layout.bounds.minY,
-        `the pill for ${node.shortName} reaches past the top of the bounds`,
+        `the card for ${node.shortName} reaches past the top of the bounds`,
       )
       assert.ok(
         rect.bottom <= layout.bounds.maxY,
-        `the pill for ${node.shortName} reaches past the bottom of the bounds`,
+        `the card for ${node.shortName} reaches past the bottom of the bounds`,
       )
     }
   })

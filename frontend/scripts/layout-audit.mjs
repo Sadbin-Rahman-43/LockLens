@@ -185,12 +185,77 @@ try {
           }
         }
 
+        /*
+         * The overlays on the canvas.
+         *
+         * Nothing is allowed to cover the picture except the zoom pill,
+         * which sits in the corner of the field where there is nothing to
+         * cover. This is the check that the event list is docked rather
+         * than floating: a floating list would show up here as an
+         * element sitting on top of the stage.
+         *
+         * Only elements that are *not* ancestors of the stage are
+         * considered. The shell, the canvas column and the field wrapper
+         * all contain the stage, so they enclose it rather than cover it,
+         * and counting them would report every layout as broken.
+         */
+        const stage = document.querySelector('.map-stage')
+        const overlaps = []
+        if (stage) {
+          const stageRect = stage.getBoundingClientRect()
+          for (const el of document.querySelectorAll('body *')) {
+            if (stage.contains(el)) continue
+            if (el.closest('.map-controls')) continue
+            if (el.closest('.map-stage')) continue
+            /*
+             * An ancestor of the stage encloses it rather than covering
+             * it, so it is not an overlay.
+             */
+            if (el.contains(stage)) continue
+            const style = getComputedStyle(el)
+            if (style.display === 'none' || style.visibility === 'hidden') continue
+            /*
+             * An element that is merely a container for other content
+             * whose own children are laid out inside it is not an overlay
+             * either — the check is about a *leaf* floating over the
+             * picture.
+             */
+            const rect = el.getBoundingClientRect()
+            if (rect.width === 0 || rect.height === 0) continue
+            const overlapsStage =
+              rect.left < stageRect.right - 1 &&
+              rect.right > stageRect.left + 1 &&
+              rect.top < stageRect.bottom - 1 &&
+              rect.bottom > stageRect.top + 1
+            if (overlapsStage) {
+              overlaps.push({
+                tag: el.tagName.toLowerCase(),
+                cls: (el.getAttribute('class') || '').split(' ')[0],
+                text: (el.textContent || '').trim().slice(0, 30),
+              })
+            }
+          }
+        }
+
+        /*
+         * The width of the inspector.
+         *
+         * It is resizable, but only within its range. A sidebar outside
+         * that range would either crowd the map or clip the counters.
+         */
+        const inspector = document.querySelector('.console-inspector')
+        const inspectorWidth = inspector
+          ? Math.round(inspector.getBoundingClientRect().width)
+          : null
+
         return {
           clientWidth: de.clientWidth,
           scrollWidth: de.scrollWidth,
           overflow,
           offenders: offenders.slice(0, 8),
           clipped: clipped.slice(0, 8),
+          overlaps: overlaps.slice(0, 8),
+          inspectorWidth,
         }
       })()
     `)
@@ -223,6 +288,22 @@ try {
       )
     } else {
       report(`${label}: no clipped text`, true)
+    }
+    if (metrics.overlaps.length > 0) {
+      report(
+        `${label}: nothing covers the canvas`,
+        false,
+        metrics.overlaps.map((o) => `${o.tag}.${o.cls}`).join(', '),
+      )
+    } else {
+      report(`${label}: nothing covers the canvas`, true)
+    }
+    if (metrics.inspectorWidth !== null && metrics.inspectorWidth > 0) {
+      report(
+        `${label}: the inspector is between 340 and 380 pixels wide`,
+        metrics.inspectorWidth >= 340 && metrics.inspectorWidth <= 380,
+        `${metrics.inspectorWidth}px`,
+      )
     }
     return metrics
   }

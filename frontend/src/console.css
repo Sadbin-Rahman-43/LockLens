@@ -251,13 +251,23 @@ button:disabled {
 /*
  * The whole window is the application. Nothing scrolls the page.
  *
- *   grid-template-rows:    auto 1fr auto
- *   grid-template-columns: var(--rail-left) minmax(0, 1fr) var(--rail-right)
+ *   grid-template-rows:    auto minmax(0, 1fr) auto
+ *   grid-template-columns: minmax(0, 1fr) auto
  *
- * The rails are driven by custom properties, so collapsing one is a class
- * change on the shell rather than a re-layout. The map column is `1fr` and
- * measures itself with a ResizeObserver, so the graph always fits the
- * space it is actually given.
+ * Three panes, and only three:
+ *
+ *   header    the navigation, across the top
+ *   canvas    the map field, and the legend under it
+ *   inspector the docked sidebar on the right
+ *
+ * The dock — the transport and the timeline — spans both columns, because
+ * the transport belongs to the whole workbench rather than to one pane.
+ *
+ * The canvas column is `minmax(0, 1fr)` and the inspector is `auto`, so
+ * the inspector takes exactly the width it asks for and the canvas gets
+ * the rest. The canvas has `min-width: 0` so it can never push the
+ * inspector off the screen, and the inspector has `min-width: 0` for the
+ * same reason in the other direction.
  */
 .console {
   height: 100dvh;
@@ -265,11 +275,11 @@ button:disabled {
 
   display: grid;
   grid-template-rows: auto minmax(0, 1fr) auto;
-  grid-template-columns: var(--rail-left, 288px) minmax(0, 1fr) var(--rail-right, 344px);
+  grid-template-columns: minmax(0, 1fr) auto;
   grid-template-areas:
-    'header header header'
-    'left   map    right'
-    'dock   dock   dock';
+    'header header'
+    'canvas inspector'
+    'dock   dock';
 
   background: var(--field);
   color: var(--field-ink);
@@ -277,16 +287,18 @@ button:disabled {
 }
 
 /*
- * A collapsed rail leaves a narrow handle behind, so it is never lost.
- * The handle is 40px wide and still takes the column, which keeps the
- * grid stable when a rail opens and closes.
+ * The width of the inspector.
+ *
+ * It is a custom property rather than a class, because it is dragged: the
+ * handle writes the number and the grid reads it. It is 0 when the
+ * inspector is closed, so the canvas takes the whole window.
  */
-.console[data-left='collapsed'] {
-  --rail-left: 40px;
+.console {
+  --inspector-w: 360px;
 }
 
-.console[data-right='collapsed'] {
-  --rail-right: 40px;
+.console[data-inspector='closed'] {
+  --inspector-w: 0px;
 }
 
 /* ------------------------------------------------------------------ */
@@ -302,7 +314,8 @@ button:disabled {
   grid-area: header;
   display: flex;
   align-items: center;
-  gap: var(--sp-6);
+  flex-wrap: wrap;
+  gap: var(--sp-3) var(--sp-6);
   padding: var(--sp-4) var(--sp-6);
   background: var(--field);
   min-width: 0;
@@ -395,10 +408,105 @@ button:disabled {
 .console-header-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: var(--sp-3);
   margin-left: auto;
   flex: 0 1 auto;
   min-width: 0;
+}
+
+/*
+ * The filters.
+ *
+ * The two display switches used to live in a rail down the left-hand side,
+ * which took a third of the window for two controls. They are a popover
+ * here, so the canvas gets the whole width.
+ */
+.filters {
+  position: relative;
+  flex: 0 0 auto;
+}
+
+.filters-popover {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 40;
+  min-width: 260px;
+  padding: var(--sp-4);
+  border-radius: var(--r-card);
+  background: var(--field-3);
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.55);
+  border: 1px solid var(--field-4);
+}
+
+/*
+ * The inspector toggle.
+ *
+ * It carries an active state when the sidebar is open, so the button
+ * says what the state of the sidebar is without the viewer having to
+ * look for the sidebar.
+ */
+.inspector-toggle.active,
+.filters-toggle.active {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+
+/*
+ * The run outcome pill.
+ *
+ * It names the outcome of the run and the tick it happened on. It is the
+ * one control that tells the viewer what they are looking at, so it is
+ * never allowed to be squeezed out of shape: it keeps its natural width
+ * and the header wraps it onto a line of its own rather than truncating
+ * the sentence it carries.
+ */
+.outcome-pill {
+  flex: 0 0 auto;
+  height: 36px;
+  padding: 0 16px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: var(--field-3);
+  color: var(--field-ink);
+  font-family: var(--sans);
+  font-size: var(--text-xs);
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  cursor: default;
+}
+
+.outcome-pill-action {
+  cursor: pointer;
+  transition: filter 0.15s ease, background 0.15s ease;
+}
+
+.outcome-pill-action:hover:not(:disabled) {
+  filter: brightness(1.2);
+}
+
+.outcome-pill:disabled {
+  opacity: 0.9;
+}
+
+.outcome-pill-danger {
+  background: var(--danger-soft);
+  color: var(--danger-ink);
+  border-color: var(--danger-line);
+}
+
+.outcome-pill-warn {
+  background: var(--warn-soft);
+  color: var(--warn-ink);
+  border-color: var(--warn-line);
+}
+
+.outcome-pill-good {
+  background: var(--good-soft);
+  color: var(--good-ink);
+  border-color: var(--good-line);
 }
 
 .console .field-label {
@@ -496,69 +604,260 @@ button:disabled {
 }
 
 /* ------------------------------------------------------------------ */
-/* Rails                                                              */
+/* The inspector sidebar                                                */
 /* ------------------------------------------------------------------ */
 
 /*
- * The rails sit on the chrome tone with no rule against the map. The map
- * column behind them is a darker ground, so the edge reads without a
- * line being drawn.
+ * The docked inspector.
+ *
+ * It sits in its own grid column, so it takes exactly the width the
+ * `--inspector-w` custom property says and the canvas gets the rest. It
+ * never floats: it is a column of the frame, and the canvas beside it is
+ * never covered by anything.
+ *
+ * `min-width: 0` matters here. Without it the sidebar's own content could
+ * push the column wider than it was asked to be, and the canvas would be
+ * squeezed off the screen instead of the sidebar scrolling.
  */
-.console-rail {
+.console-inspector {
+  grid-area: inspector;
   display: flex;
-  flex-direction: column;
-  gap: var(--sp-6);
-  padding: var(--sp-6) var(--sp-5);
-  background: var(--field);
+  flex-direction: row;
+  width: var(--inspector-w);
   min-width: 0;
   min-height: 0;
-  overflow-y: auto;
-  overflow-x: hidden;
-}
-
-.console-rail-right {
-  grid-area: right;
-}
-
-.console-rail-left {
-  grid-area: left;
+  overflow: hidden;
+  background: var(--field);
+  position: relative;
 }
 
 /*
- * A collapsed rail shows only its handle.
+ * The resize handle.
  *
- * The handle is a real button, so the rail can always be brought back.
+ * A six-pixel strip on the left edge of the sidebar. It is a control, so
+ * it is a real element with a name, even though it is drawn as a bare
+ * strip. It grows a visible edge when the pointer is over it, so it can
+ * be found.
  */
-.console-rail-collapsed {
-  padding: var(--sp-4) 0;
-  align-items: center;
-  gap: var(--sp-3);
+.inspector-resize {
+  flex: 0 0 6px;
+  align-self: stretch;
+  cursor: col-resize;
+  background: transparent;
+  position: relative;
+  transition: background 0.15s ease;
+}
+
+.inspector-resize:hover,
+.inspector-resize:focus-visible {
+  background: var(--accent-soft);
+  outline: none;
+}
+
+/*
+ * The sidebar itself.
+ *
+ * Everything scrolls inside it, so the frame never moves. The header and
+ * the state strip stay put; only the tab body scrolls.
+ */
+.inspector-sidebar {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
   overflow: hidden;
 }
 
-.rail-handle {
+.inspector-head {
   display: flex;
   align-items: center;
-  justify-content: center;
-  width: 30px;
-  height: 44px;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  padding: var(--sp-4) var(--sp-5);
   flex: 0 0 auto;
-  padding: 0;
+  flex-shrink: 0;
+}
+
+.inspector-title {
+  margin: 0;
+  font-size: var(--text-sm);
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--field-ink-2);
+}
+
+/*
+ * The state strip.
+ *
+ * It is above the tabs because it is the one thing the viewer needs at
+ * every tick. It never scrolls away.
+ */
+.inspector-state {
+  padding: 0 var(--sp-5) var(--sp-4);
+  flex: 0 0 auto;
+  flex-shrink: 0;
+  border-bottom: 1px solid var(--field-2);
+}
+
+/*
+ * The run-status line.
+ *
+ * This is what the old PROGRESS banner said. It lives here rather than in
+ * a strip of its own, because the event stream is the thing that carries
+ * the run's history, and the banner was floating over the canvas to say
+ * the same thing.
+ */
+.inspector-status-line {
+  margin: var(--sp-3) 0 0;
+  font-size: var(--text-xs);
+  line-height: 1.5;
+  color: var(--field-ink-3);
+}
+
+/*
+ * The kind of the tick.
+ *
+ * It is the word the narrator uses — "Deadlock", "Recovered" — and it is
+ * coloured by the tone of the tick, so the reader is told what kind of
+ * moment they are looking at before they read a sentence.
+ */
+.state-summary-kind {
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  font-weight: 700;
+}
+
+.state-summary-kind-danger {
+  color: var(--danger-ink);
+}
+
+.state-summary-kind-warn {
+  color: var(--warn-ink);
+}
+
+.state-summary-kind-good {
+  color: var(--good-ink);
+}
+
+.state-summary-kind-neutral {
+  color: var(--field-ink-2);
+}
+
+/*
+ * The tab strip.
+ *
+ * The four tabs share the width of the sidebar. They are sized by their
+ * own content rather than by an equal share, because "Compare" is wider
+ * than "Node" and an equal share clips the longer word. The strip wraps
+ * rather than clipping if it ever runs out of room.
+ *
+ * It is **pinned**: the head, this strip and the state strip above it
+ * stay at the top of the sidebar, and only the panel below them scrolls.
+ * The pinning is stated twice on purpose — `flex: 0 0 auto` sets it, and
+ * `flex-shrink: 0` says the same thing in a way that survives a later
+ * edit to the shorthand.
+ */
+.inspector-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-1);
+  padding: 4px;
   background: var(--field-3);
+  border-radius: var(--r-card);
+  flex: 0 0 auto;
+  flex-shrink: 0;
+}
+
+.inspector-tab {
+  flex: 1 1 0;
+  padding: var(--sp-2) var(--sp-3);
   border: none;
   border-radius: var(--r-sm);
+  background: transparent;
   color: var(--field-ink-2);
-  font-size: 14px;
+  font-family: var(--sans);
+  font-size: var(--text-sm);
+  font-weight: 600;
   cursor: pointer;
-  transition: color 0.15s ease, background 0.15s ease;
+  white-space: nowrap;
+  transition: background 0.15s ease, color 0.15s ease;
 }
 
-.rail-handle:hover {
+.inspector-tab:hover {
   color: var(--field-ink);
-  background: var(--field-4);
 }
 
-/* The block of controls inside a rail. */
+.inspector-tab.active {
+  background: var(--field-4);
+  color: var(--field-ink);
+}
+
+/*
+ * The body of the sidebar.
+ *
+ * Only this scrolls. The head, the state strip and the tabs stay put.
+ *
+ * It is a flex column so that the panel inside it is bounded by the
+ * height that is left over, rather than by its own content. Without
+ * `min-height: 0` a flex child refuses to shrink below its content, so
+ * the panel would push the tabs off the top of the sidebar as soon as
+ * the run had more history than fitted.
+ */
+.inspector-body {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: var(--sp-4);
+}
+
+/*
+ * A panel.
+ *
+ * It fills the body, so that its own inner scroll regions — the event
+ * list, the comparison table — get a bounded height and scroll inside
+ * the panel rather than growing the sidebar.
+ */
+.inspector-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+}
+
+/*
+ * The hidden panels.
+ *
+ * All four stay in the DOM so that a tab's `aria-controls` always points
+ * at something, and the hidden ones are hidden with the attribute rather
+ * than with a class — that removes them from the accessibility tree as
+ * well as from the screen.
+ */
+.inspector-panel[hidden] {
+  display: none;
+}
+
+/*
+ * Every child of the panel has to be allowed to shrink.
+ *
+ * A flex child defaults to `min-width: auto`, which means it refuses to be
+ * narrower than its content. The comparison table is seven columns wide
+ * and the sidebar is 360px, so without this the table would push the
+ * panel — and the sidebar's column — wider than the grid gave them, and
+ * the table would sit over the canvas.
+ */
+.inspector-panel > * {
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* The block of controls inside the filters popover. */
 .rail-block {
   display: flex;
   flex-direction: column;
@@ -717,52 +1016,92 @@ button:disabled {
 /*
  * The legend explains the drawing itself.
  *
- * It lives along the bottom of the map field rather than down the rail,
- * because it belongs to the picture. Six short words, no sentences.
+ * It is split into the three things a reader has to know — the entities,
+ * the states and the edges — and the clusters are separated by vertical
+ * dividers. One strip in three parts, rather than three separate panels.
  */
 .legend {
   display: flex;
-  flex-direction: column;
-  gap: var(--sp-3);
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-start;
+  gap: var(--sp-2) var(--sp-4);
   min-width: 0;
   max-width: 100%;
+}
+
+/*
+ * One cluster.
+ *
+ * The divider is a left rule, so the clusters read as three columns of a
+ * strip rather than as three floating groups.
+ */
+.legend-cluster {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: var(--sp-3);
+  min-width: 0;
+  padding-left: var(--sp-4);
+  border-left: 1px solid var(--field-line);
+}
+
+.legend-cluster:first-child {
+  padding-left: 0;
+  border-left: none;
+}
+
+/*
+ * The name of a cluster.
+ */
+.legend-cluster-title {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--field-ink-3);
+  white-space: nowrap;
+  flex: 0 0 auto;
 }
 
 .legend-group {
   display: flex;
-  flex-direction: column;
-  gap: var(--sp-2);
+  flex-direction: row;
+  align-items: center;
+  gap: var(--sp-3);
   min-width: 0;
   max-width: 100%;
-}
-
-.legend-group-title {
-  font-size: var(--text-xs);
-  font-weight: 700;
-  letter-spacing: 0.09em;
-  text-transform: uppercase;
-  color: var(--field-ink-3);
+  flex-wrap: wrap;
 }
 
 .legend-item {
   display: flex;
   align-items: center;
   gap: var(--sp-2);
-  font-size: var(--text-sm);
+  font-size: var(--text-xs);
   color: var(--field-ink-2);
   line-height: 1.35;
   min-width: 0;
   max-width: 100%;
-  flex-wrap: wrap;
-  overflow-wrap: anywhere;
+  white-space: nowrap;
 }
 
-/* The state swatches. */
+/*
+ * The state swatches.
+ *
+ * These are the exact colours the badge on a card is drawn in, so the
+ * legend and the map can never disagree about what a colour means.
+ */
 .legend-swatch {
-  width: 14px;
-  height: 14px;
-  border-radius: 4px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
   flex: 0 0 auto;
+}
+
+.legend-swatch.legend-ready {
+  background: #64748b;
 }
 
 .legend-swatch.legend-running {
@@ -770,44 +1109,59 @@ button:disabled {
 }
 
 .legend-swatch.legend-blocked {
-  background: #f59e0b;
+  background: #fbbf24;
 }
 
 .legend-swatch.legend-cycle {
-  background: #7f1d1d;
-  border: 2px solid var(--danger);
+  background: #f87171;
 }
 
-.legend-swatch.legend-done {
-  background: #4ade80;
+.legend-swatch.legend-held {
+  background: #a78bfa;
 }
 
-/* The shape swatches. */
 /*
- * The shapes in the legend.
+ * The shape swatches.
  *
- * A job is a big circle and a lock is a smaller one, so the legend shows
- * circles of the same relative size. A legend that drew squares for
- * things the map draws as circles would be describing a different
- * picture.
+ * The job and the lock are told apart by **shape and hue**, not by size
+ * alone. A job is a filled blue rounded square with a lighter stroke; a
+ * lock is a hexagonal outline in a teal that is in no other swatch. Two
+ * swatches that differ only in size cannot be told apart when the
+ * picture is small.
  */
 .legend-shape {
   flex: 0 0 auto;
-  border-radius: 50%;
 }
 
 .legend-shape-job {
-  width: 16px;
-  height: 16px;
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
   background: #1e3a8a;
   border: 2px solid #60a5fa;
 }
 
 .legend-shape-resource {
-  width: 10px;
-  height: 10px;
-  background: #1e3a5f;
-  border: 2px solid #60a5fa;
+  width: 14px;
+  height: 13px;
+  background: transparent;
+  border: 2px solid #2dd4bf;
+  /*
+   * A hexagon, cut out of a square with two corners taken off.
+   */
+  clip-path: polygon(25% 0, 75% 0, 100% 50%, 75% 100%, 25% 100%, 0 50%);
+}
+
+.legend-shape-storage {
+  width: 14px;
+  height: 14px;
+  border-radius: 2px;
+  background: repeating-linear-gradient(
+    to bottom,
+    #a78bfa 0 3px,
+    transparent 3px 6px
+  );
+  border: 1px solid #a78bfa;
 }
 
 /*
@@ -818,7 +1172,7 @@ button:disabled {
  */
 .legend-line {
   flex: 0 0 auto;
-  width: 26px;
+  width: 24px;
   height: 0;
   border-radius: 0;
 }
@@ -831,43 +1185,9 @@ button:disabled {
   border-top: 2px dashed #64748b;
 }
 
-.legend-shape-hold {
-  width: 26px;
-  height: 0;
-  border-top: 2px solid var(--field-ink-3);
-  border-radius: 0;
-}
-
-.legend-shape-wait {
-  width: 26px;
-  height: 0;
-  border-top: 2px dashed var(--warn);
-  border-radius: 0;
-}
-
 /* The legend as a horizontal strip under the map. */
 .legend-strip {
-  display: flex;
-  /*
-   * The strip is a row.
-   *
-   * The base `.legend` rule stacks its groups in a column for the rail,
-   * so the direction has to be set again here rather than inherited. A
-   * column here would stack the two groups and centre them, which is
-   * the one arrangement the legend should never take: it belongs to the
-   * picture, so it sits under it, along its left edge.
-   */
   flex-direction: row;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: flex-start;
-  gap: var(--sp-2) var(--sp-5);
-}
-
-.legend-strip .legend-group {
-  flex-direction: row;
-  align-items: center;
-  gap: var(--sp-4);
 }
 
 /* ------------------------------------------------------------------ */
@@ -879,252 +1199,13 @@ button:disabled {
  * the only thing on a deep ground and the chrome around it recedes.
  */
 .console-map {
-  grid-area: map;
+  grid-area: canvas;
   display: flex;
   flex-direction: column;
   min-width: 0;
   min-height: 0;
   background: var(--field-2);
   overflow: hidden;
-}
-
-/* ------------------------------------------------------------------ */
-/* The status banner                                                   */
-/* ------------------------------------------------------------------ */
-
-/*
- * The banner states what the current tick means, in words.
- *
- * It is a strip above the field rather than an overlay on it, so the
- * verdict and the picture are read together. It keeps only the coloured
- * rule on its left edge — that edge carries the meaning of the tick.
- */
-.status-banner {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: var(--sp-4);
-  padding: var(--sp-5) var(--sp-6);
-  background: var(--field);
-  border-left: 4px solid var(--field-ink-3);
-  flex: 0 0 auto;
-  /*
-   * The banner is a strip, not a growing column.
-   *
-   * A long chain of waits must not push the canvas down and squeeze the
-   * field out of the window, so the banner keeps a ceiling and scrolls
-   * inside it.
-   */
-  max-height: 34vh;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-}
-
-.status-banner-verdict {
-  min-width: 0;
-  flex: 0 0 auto;
-}
-
-.status-banner-line {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-3);
-  flex-wrap: wrap;
-}
-
-.status-banner-chip {
-  font-size: var(--text-xs);
-  font-weight: 700;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  color: var(--field-ink-2);
-  background: var(--field-3);
-  border-radius: var(--r-pill);
-  padding: 3px 11px;
-  white-space: nowrap;
-}
-
-.status-banner-headline {
-  font-size: var(--text-lg);
-  font-weight: 700;
-  letter-spacing: -0.02em;
-  color: var(--field-ink);
-  line-height: 1.2;
-}
-
-.status-banner-detail {
-  margin: var(--sp-2) 0 0;
-  font-size: var(--text-sm);
-  color: var(--field-ink-2);
-  max-width: 100ch;
-  line-height: 1.5;
-}
-
-/*
- * The account of what happened on this tick.
- *
- * The verdict above says what the state IS; this says what HAPPENED.
- * It is a separate block rather than another line under the headline,
- * because it is a list of events rather than a sentence about the state.
- */
-.status-story {
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-1);
-  min-width: 0;
-  flex: 0 1 auto;
-}
-
-.status-story-label {
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  color: var(--field-ink-3);
-}
-
-.status-story-list {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  min-width: 0;
-}
-
-/*
- * Each line is a sentence, so it wraps rather than being clipped.
- */
-.status-story-line {
-  font-size: var(--text-sm);
-  color: var(--field-ink-2);
-  line-height: 1.45;
-  padding-left: 10px;
-  border-left: 2px solid var(--field-line);
-  overflow-wrap: anywhere;
-}
-
-.status-story-line.block,
-.status-story-line.refuse,
-.status-story-line.preempt {
-  color: var(--field-ink);
-  border-left-color: var(--warn);
-}
-
-.status-story-line.recover {
-  color: var(--field-ink);
-  border-left-color: var(--good);
-}
-
-.status-story-line.acquire {
-  border-left-color: var(--accent);
-}
-
-.status-story-consequence {
-  margin: var(--sp-1) 0 0;
-  font-size: var(--text-xs);
-  color: var(--field-ink-3);
-  line-height: 1.45;
-  padding-left: 10px;
-  max-width: 100ch;
-}
-
-/* The wait chain, read left to right. */
-.status-chain {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--sp-1) var(--sp-2);
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  flex: 0 1 auto;
-  min-width: 0;
-}
-
-.chain-step {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 11px;
-  border-radius: var(--r-pill);
-  background: var(--field-3);
-  font-size: var(--text-sm);
-  font-weight: 600;
-  color: var(--field-ink-2);
-  white-space: nowrap;
-  /*
-   * A step never reaches past the edge of the banner.
-   */
-  min-width: 0;
-  max-width: 100%;
-  flex-wrap: wrap;
-  overflow-wrap: anywhere;
-}
-
-.chain-step.cyclic {
-  background: var(--danger-soft);
-  color: var(--danger-ink);
-}
-
-.chain-requester,
-.chain-resource {
-  color: var(--field-ink);
-}
-
-.chain-step.cyclic .chain-requester {
-  color: var(--danger-ink);
-}
-
-.chain-arrow {
-  color: var(--field-ink-3);
-  font-weight: 700;
-}
-
-.chain-holder {
-  color: var(--field-ink-2);
-  font-weight: 500;
-}
-
-/* The tone of the banner follows the state of the tick. */
-.status-banner-danger {
-  border-left-color: var(--danger);
-}
-
-.status-banner-danger .status-banner-headline {
-  color: var(--danger-ink);
-}
-
-.status-banner-danger .status-banner-chip {
-  color: var(--danger-ink);
-  background: var(--danger-soft);
-}
-
-.status-banner-warn {
-  border-left-color: var(--warn);
-}
-
-.status-banner-warn .status-banner-headline {
-  color: var(--warn-ink);
-}
-
-.status-banner-warn .status-banner-chip {
-  color: var(--warn-ink);
-  background: var(--warn-soft);
-}
-
-.status-banner-good {
-  border-left-color: var(--good);
-}
-
-.status-banner-good .status-banner-headline {
-  color: var(--good-ink);
-}
-
-.status-banner-good .status-banner-chip {
-  color: var(--good-ink);
-  background: var(--good-soft);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1141,9 +1222,10 @@ button:disabled {
 /*
  * The map field.
  *
- * The event overlay floats inside this, so it is a positioned container
- * that the map and the overlay both live in. It takes the whole space the
- * column gives it.
+ * It is a plain flex column and the only child of the canvas column.
+ * Nothing floats inside it any more: the event history used to be a
+ * drawer that hovered over the picture, and it is now the first tab of
+ * the docked sidebar, so it can never cover a node.
  */
 .map-field-wrap {
   position: relative;
@@ -1151,171 +1233,145 @@ button:disabled {
   /*
    * The field keeps a floor under it.
    *
-   * Without one the field collapses on a short viewport, where the header,
-   * the banner and the dock together can leave the drawing nothing at all.
-   * The floor is what stops the event drawer from squeezing the picture
-   * down to a sliver: the drawer is what gives way, not the field.
-   *
-   * The floor is here rather than on the views themselves because it has
-   * to apply to both of them, and because a view that keeps its own floor
-   * overflows the field instead of growing it.
+   * Without one the field collapses on a short viewport, where the header
+   * and the dock together can leave the drawing nothing at all.
    */
-  min-height: 420px;
+  min-height: 320px;
   min-width: 0;
   display: flex;
   flex-direction: column;
 }
 
-/*
- * The event overlay.
- *
- * It is closed by default and it floats over the canvas rather than
- * taking a panel. The map keeps its whole field, and opening the list
- * never resizes the topology.
- */
-.event-overlay {
-  position: absolute;
-  /*
-   * Bottom left.
-   *
-   * The conflict is drawn across the top of the field, and the quiet jobs
-   * sit low and wide, so the lower left corner is the one part of the
-   * canvas the drawing does not use. The list goes there, the way the
-   * reference puts its controls in the same corner, so opening it never
-   * covers a node the viewer came to look at.
-   */
-  bottom: var(--sp-4);
-  left: var(--sp-4);
-  z-index: 6;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  pointer-events: none;
-}
+/* ------------------------------------------------------------------ */
+/* The event stream                                                     */
+/* ------------------------------------------------------------------ */
 
 /*
- * The open panel.
+ * The event stream.
  *
- * It is a floating card, not a drawer, so it covers part of the canvas
- * rather than shortening it.
+ * It lives in the inspector sidebar, so it can never cover a node. It is
+ * a list of ticks, oldest first, and each tick is a group: the tick
+ * chip, the tick's title, and the events that happened on it.
+ *
+ * The whole thing is bounded by the sidebar, and it scrolls inside it.
  */
-.event-overlay-open {
-  width: 320px;
-  /*
-   * The panel is bounded, and the list scrolls inside it.
-   *
-   * A whole run is twenty ticks of events. Letting the panel grow to fit
-   * them would push it up over the conflict, which is the part of the
-   * drawing the viewer opened the list for. Bounded, it stays on the quiet
-   * side of the field and the list scrolls.
-   */
-  max-height: min(56%, calc(100% - var(--sp-8)));
-  padding: var(--sp-4);
-  border-radius: var(--r-card);
-  /*
-   * The panel is see-through enough to read the drawing through.
-   *
-   * The reference runs its own panels over the graph, so an overlay that
-   * hides what is underneath is not the reference's behaviour. The panel
-   * sits in the quiet corner and is nearly opaque, but a node that does
-   * slip under it still shows its shape through the glass.
-   */
-  background: rgba(9, 13, 19, 0.9);
-  backdrop-filter: blur(6px);
-  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.6);
-  pointer-events: auto;
-  overflow: hidden;
+.event-stream {
   display: flex;
   flex-direction: column;
+  gap: var(--sp-3);
+  min-width: 0;
   min-height: 0;
 }
 
-.event-overlay-head {
+.event-stream-groups {
   display: flex;
-  align-items: center;
-  gap: var(--sp-3);
-  margin-bottom: var(--sp-3);
+  flex-direction: column;
+  gap: var(--sp-2);
+  min-width: 0;
 }
 
-.event-overlay-head .section-title {
-  margin: 0;
-  flex: 1 1 auto;
+/*
+ * One tick's group.
+ *
+ * The active tick is tinted and carries an accent bar down its left
+ * edge, so the viewer can see where the playback is without reading the
+ * chip.
+ */
+.event-stream-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  min-width: 0;
+  padding: var(--sp-2) 0 var(--sp-2) var(--sp-3);
+  border-left: 2px solid transparent;
+  border-radius: 0 var(--r-sm) var(--r-sm) 0;
 }
 
-.event-overlay-close {
-  width: 26px;
-  height: 26px;
+.event-stream-group.active {
+  background: var(--accent-soft);
+  border-left-color: var(--accent);
+}
+
+/*
+ * The heading of a tick group.
+ *
+ * The chip and the title are one button, because clicking either of them
+ * means the same thing: go to that tick.
+ */
+.event-stream-head {
   display: flex;
-  align-items: center;
-  justify-content: center;
+  align-items: baseline;
+  gap: var(--sp-2);
+  width: 100%;
+  min-width: 0;
+  padding: 2px 0;
   border: none;
-  border-radius: var(--r-sm);
   background: transparent;
-  color: var(--field-ink-2);
-  font-size: 20px;
-  line-height: 1;
+  color: inherit;
+  font-family: var(--sans);
+  font-size: var(--text-xs);
+  text-align: left;
   cursor: pointer;
 }
 
-.event-overlay-close:hover {
-  background: var(--field-4);
+.event-stream-chip {
+  flex: 0 0 auto;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--field-ink-2);
+}
+
+.event-stream-group.active .event-stream-chip {
+  color: var(--accent-ink);
+}
+
+/*
+ * The tick's title.
+ *
+ * It says what the tick MEANT. It wraps rather than being cut off, so
+ * the tail of the sentence is never lost.
+ */
+.event-stream-title {
+  min-width: 0;
+  flex: 1 1 auto;
+  color: var(--field-ink-2);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.event-stream-group.active .event-stream-title {
   color: var(--field-ink);
 }
 
 /*
- * The closed control.
+ * The connector on an indented sub-event.
  *
- * It is a single quiet line in the corner of the canvas: a dot, the word
- * "Events", and what happened on this tick. It says something without
- * asking for the whole history.
+ * A step with no actor — a compute or stage step — hangs off the thing
+ * above it, so it is drawn as a child with a `└─` in front of it.
  */
-.event-overlay-toggle {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-  padding: 7px 13px;
-  border: none;
-  border-radius: 999px;
-  background: rgba(9, 13, 19, 0.88);
-  color: var(--field-ink-2);
-  font-family: var(--sans);
-  font-size: var(--text-sm);
-  cursor: pointer;
-  pointer-events: auto;
-  transition: background 0.14s ease, color 0.14s ease;
+.event-connector {
+  flex: 0 0 auto;
+  color: var(--field-ink-3);
+  font-family: var(--mono);
+  font-size: 11px;
+  user-select: none;
 }
 
-.event-overlay-toggle:hover {
-  background: rgba(15, 23, 34, 0.95);
-  color: var(--field-ink);
+/*
+ * An indented sub-event.
+ *
+ * The indent is padding on a flex child with `min-width: 0`, never a
+ * fixed-width column, so a long sentence wraps under itself instead of
+ * pushing the list sideways.
+ */
+.event-row-orphan .event-row {
+  padding-left: var(--sp-4);
 }
 
-.event-overlay-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--accent);
-  flex: none;
-}
-
-.event-overlay-label {
-  font-weight: 600;
-  color: var(--field-ink);
-}
-
-.event-overlay-summary {
-  /*
-   * The summary wraps rather than being cut off.
-   *
-   * It used to be a fixed run of action labels that fitted in a narrow
-   * strip. It now reads in words — "Replica EU acquired WAL segment 1" —
-   * which needs room, so it wraps onto a second line rather than
-   * hiding the tail of the sentence.
-   */
-  min-width: 0;
-  overflow: hidden;
-  overflow-wrap: anywhere;
-  line-height: 1.35;
+.event-row-orphan .event-sentence {
+  color: var(--field-ink-3);
 }
 
 /*
@@ -1329,6 +1385,7 @@ button:disabled {
   align-items: baseline;
   gap: var(--sp-3);
   width: 100%;
+  min-width: 0;
   padding: 5px 0;
   border: none;
   background: transparent;
@@ -1355,7 +1412,11 @@ button:disabled {
   gap: 0 6px;
   min-width: 0;
   flex: 1 1 auto;
+  width: 100%;
+  max-width: 100%;
   line-height: 1.45;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .event-outcome {
@@ -1490,26 +1551,38 @@ button:disabled {
 }
 
 /* The zoom controls, in the corner of the field. */
+/*
+ * The zoom control is a single horizontal pill.
+ *
+ * The readout is inside the pill rather than floating beside it, so the
+ * zoom level is read in the same place it is changed. It sits in the
+ * bottom-right corner of the field, which is the one part of the canvas
+ * that never has a node in it.
+ */
 .map-controls {
   position: absolute;
   right: var(--sp-4);
   bottom: var(--sp-4);
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
+  align-items: center;
   gap: 2px;
   padding: 4px;
-  border-radius: var(--r-card);
-  background: rgba(9, 13, 19, 0.9);
+  border-radius: 999px;
+  background: rgba(9, 13, 19, 0.92);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
 }
 
 .map-btn {
-  width: 34px;
+  min-width: 34px;
   height: 34px;
+  padding: 0 8px;
   display: flex;
   align-items: center;
   justify-content: center;
   border: none;
-  border-radius: var(--r-sm);
+  border-radius: 999px;
   background: transparent;
   color: var(--field-ink-2);
   font-size: 17px;
@@ -1523,15 +1596,27 @@ button:disabled {
   color: var(--field-ink);
 }
 
-.map-scale {
-  position: absolute;
-  right: var(--sp-4);
-  bottom: calc(var(--sp-4) + 124px);
+.map-btn-fit {
   font-size: var(--text-xs);
+  font-weight: 600;
+  padding: 0 12px;
+}
+
+/*
+ * The zoom readout.
+ *
+ * It is a fixed-width box so the percentage does not push the buttons
+ * around as the zoom changes.
+ */
+.map-zoom-readout {
+  min-width: 46px;
+  text-align: center;
+  font-family: var(--mono);
+  font-size: var(--text-xs);
+  font-weight: 600;
   color: var(--field-ink-2);
-  background: rgba(9, 13, 19, 0.85);
-  border-radius: var(--r-pill);
-  padding: 3px 10px;
+  font-variant-numeric: tabular-nums;
+  user-select: none;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1539,49 +1624,143 @@ button:disabled {
 /* ------------------------------------------------------------------ */
 
 /*
- * The node is a card, but it has no outline.
+ * A node is a **pill-card**.
  *
- * The state is carried by the fill and by the coloured bar down the left
- * edge, so a stroke around the card would say nothing that is not
- * already said.
+ * Every card has the same height and the same three parts — an entity
+ * icon on the left, the name in the middle, a status badge on the right —
+ * so a row of them reads as a row and a viewer can find a node by the
+ * shape of it as well as by its colour.
+ *
+ * The card is the only thing with a border in the drawing. Everything else
+ * — the edges, the band rules, the glow — is borderless, so the card is
+ * what the eye lands on.
  */
 .map-node {
   cursor: pointer;
   outline: none;
 }
 
-/*
- * The node is a circle.
- *
- * There is no card around it: a circle with a name on a pill above it is
- * what the drawing wants, and a box would put a border back into a
- * console that is meant to have none. The circle carries its state as a
- * fill, and the word inside it carries the state in letters, so the state
- * is never colour alone.
- */
-.map-node-circle {
+.map-node-card {
+  fill: #111823;
+  stroke: rgba(148, 163, 184, 0.22);
+  stroke-width: 1;
   transition: fill 0.18s ease, stroke 0.18s ease;
 }
 
-.map-node:hover .map-node-circle {
-  filter: brightness(1.35);
+.map-node:hover .map-node-card {
+  fill: #172032;
+  stroke: rgba(148, 163, 184, 0.4);
 }
 
-.map-node:focus-visible .map-node-circle {
+.map-node:focus-visible .map-node-card {
   stroke: var(--accent);
-  stroke-width: 3;
+  stroke-width: 2.5;
+}
+
+/*
+ * The entity icon, on the left of the card.
+ *
+ * It is the shape of the entity — a diamond for a job, a hexagon for a
+ * lock, a block for storage — so the kind of a node is legible without
+ * reading its name.
+ */
+.map-node-icon {
+  font-family: var(--sans);
+  font-size: 15px;
+  fill: #94a3b8;
+  pointer-events: none;
+}
+
+/*
+ * The name, in the middle of the card.
+ */
+.map-node-name {
+  fill: var(--field-ink);
+  font-family: var(--sans);
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  pointer-events: none;
+}
+
+/*
+ * The status badge, on the right of the card.
+ *
+ * The dot and the word carry the same information, so the state is never
+ * colour alone. The word takes the colour of the dot, so the two agree.
+ */
+.map-node-status {
+  pointer-events: none;
+}
+
+.map-node-status-text {
+  font-family: var(--sans);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  pointer-events: none;
+}
+
+.map-node-status-ready {
+  fill: #64748b;
+  stroke: #64748b;
+}
+
+.map-node-status-running {
+  fill: #60a5fa;
+  stroke: #60a5fa;
+}
+
+.map-node-status-blocked {
+  fill: #fbbf24;
+  stroke: #fbbf24;
+}
+
+.map-node-status-cycle {
+  fill: #f87171;
+  stroke: #f87171;
+}
+
+.map-node-status-held {
+  fill: #a78bfa;
+  stroke: #a78bfa;
+}
+
+.map-node-status-text.map-node-status-ready {
+  fill: #94a3b8;
+  stroke: none;
+}
+
+.map-node-status-text.map-node-status-running {
+  fill: #93c5fd;
+  stroke: none;
+}
+
+.map-node-status-text.map-node-status-blocked {
+  fill: #fcd34d;
+  stroke: none;
+}
+
+.map-node-status-text.map-node-status-cycle {
+  fill: #fecaca;
+  stroke: none;
+}
+
+.map-node-status-text.map-node-status-held {
+  fill: #c4b5fd;
+  stroke: none;
 }
 
 /*
  * The node the viewer picked.
  *
  * It is marked by a halo rather than by a border, because the drawing has
- * no borders: the halo is a second circle, so it reads as a ring of light
+ * no borders: the halo is a second shape, so it reads as a ring of light
  * around the node rather than as a box drawn on it.
  */
-.map-node-selected .map-node-circle {
+.map-node-selected .map-node-card {
   stroke: var(--accent);
-  stroke-width: 3.5;
+  stroke-width: 2.5;
 }
 
 /*
@@ -1591,13 +1770,9 @@ button:disabled {
  * graph it happened in, so it has to be visible against both the
  * emphasised and the dimmed nodes.
  */
-.map-node-highlighted .map-node-circle {
+.map-node-highlighted .map-node-card {
   stroke: #a78bfa;
-  stroke-width: 3.5;
-}
-
-.map-node-highlighted .map-node-pill-bg {
-  fill: #2a2140;
+  stroke-width: 2.5;
 }
 
 /*
@@ -1611,20 +1786,22 @@ button:disabled {
 .map-node-activity {
   opacity: 0;
   animation: map-activity-pulse 1.5s ease-out infinite;
+  transform-box: fill-box;
+  transform-origin: center;
 }
 
 @keyframes map-activity-pulse {
   0% {
     opacity: 0.9;
-    transform: scale(0.92);
+    transform: scale(0.94);
   }
   70% {
     opacity: 0;
-    transform: scale(1.22);
+    transform: scale(1.14);
   }
   100% {
     opacity: 0;
-    transform: scale(1.22);
+    transform: scale(1.14);
   }
 }
 
@@ -1636,101 +1813,81 @@ button:disabled {
 }
 
 /*
- * The name of a node, on a pill that floats above the circle.
- *
- * The pill is a small dark lozenge rather than a box: it has to be
- * legible against the blue glow in the middle of the field without
- * competing with the circle it names.
- */
-.map-node-pill-bg {
-  fill: #0a0e14;
-  stroke: rgba(148, 163, 184, 0.22);
-  stroke-width: 1;
-}
-
-.map-node-name {
-  fill: var(--field-ink);
-  font-family: var(--sans);
-  font-size: 17px;
-  font-weight: 700;
-  letter-spacing: -0.01em;
-  pointer-events: none;
-}
-
-.map-node-state {
-  font-family: var(--sans);
-  font-size: 13px;
-  font-weight: 600;
-  pointer-events: none;
-}
-
-/*
- * The state word inside the circle.
- *
- * The state is carried twice — by the colour of the circle and by the word
- * inside it — so it is never colour alone. The word takes the same colour
- * as the circle's stroke, so the two agree.
- */
-.map-node-job .map-node-state {
-  fill: #cbd5e1;
-}
-
-.map-node-job.map-node-blocked .map-node-state {
-  fill: #fcd34d;
-}
-
-.map-node-job.map-node-running .map-node-state {
-  fill: #93c5fd;
-}
-
-.map-node-job.map-node-done .map-node-state {
-  fill: #86efac;
-}
-
-/*
  * The members of the deadlock cycle.
  *
  * The cycle is the only red on the canvas, so a viewer who has been told
  * nothing else can still find it.
  */
+.map-node-cycle .map-node-card {
+  fill: #2a1215;
+  stroke: #f87171;
+  stroke-width: 1.5;
+}
+
 .map-node-cycle .map-node-name {
   fill: #fecaca;
 }
 
-.map-node-cycle .map-node-state {
-  fill: #fecaca;
-}
-
-.map-node-cycle-badge-bg {
-  fill: #7f1d1d;
-}
-
-.map-node-cycle-badge {
-  fill: #fff1f1;
-  font-family: var(--mono);
-  font-size: 14px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
+.map-node-cycle .map-node-icon {
+  fill: #fca5a5;
 }
 
 /*
- * A lock that somebody is waiting for.
+ * A job that is blocked.
+ *
+ * The card is tinted amber, because a blocked job is the thing the whole
+ * picture is about.
+ */
+.map-node-blocked .map-node-card {
+  fill: #201c10;
+  stroke: rgba(251, 191, 36, 0.45);
+}
+
+.map-node-running .map-node-card {
+  stroke: rgba(96, 165, 250, 0.4);
+}
+
+.map-node-done .map-node-card {
+  fill: #0f1a14;
+}
+
+.map-node-done .map-node-name {
+  fill: #86efac;
+}
+
+/*
+ * A lock somebody is waiting for.
  *
  * The lock is the thing being fought over, so a contested one is drawn in
  * the accent blue and an idle one recedes.
  */
-.map-node-kind {
-  fill: #cbd5e1;
-  font-family: var(--mono);
-  font-size: 17px;
-  pointer-events: none;
+.map-node-contended .map-node-card {
+  stroke: rgba(96, 165, 250, 0.5);
 }
 
-.map-node-owner {
-  fill: var(--field-ink-2);
+/* ------------------------------------------------------------------ */
+/* Tier bands                                                          */
+/* ------------------------------------------------------------------ */
+
+/*
+ * The band rules.
+ *
+ * A faint horizontal line per tier, with the tier's name at the left. The
+ * architecture of the cluster is read off the picture without a legend.
+ */
+.map-band-rule {
+  stroke: rgba(148, 163, 184, 0.13);
+  stroke-width: 1;
+  stroke-dasharray: 2 8;
+}
+
+.map-tier-label {
+  fill: rgba(148, 163, 184, 0.55);
   font-family: var(--sans);
-  font-size: 14px;
-  font-weight: 500;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
   pointer-events: none;
 }
 
@@ -1738,31 +1895,11 @@ button:disabled {
  * The wait-for graph's nodes.
  *
  * The graph is the formal statement of the deadlock, so it is read as a
- * diagram rather than as a picture of the cluster. Its labels are
- * therefore larger and brighter than the map's, and a node that is part
- * of the cycle is named in the danger ink rather than in the neutral one.
+ * diagram rather than as a picture of the cluster. Its nodes are the
+ * same pill-cards the topology map draws — an icon, a name and a status
+ * — so the two views share one visual language, and a node that is part
+ * of the cycle is marked with the same danger ink in both.
  */
-.graph-node-label {
-  fill: var(--field-ink);
-  font-family: var(--sans);
-  /*
-   * The size is set per label, because a name has to fit inside its card
-   * and the cards are not all the same size. The value here is the size a
-   * short name is given.
-   */
-  font-size: 22px;
-  font-weight: 700;
-  letter-spacing: -0.01em;
-  pointer-events: none;
-}
-
-.graph-node-state {
-  fill: var(--field-ink-2);
-  font-family: var(--sans);
-  font-size: 14px;
-  font-weight: 500;
-  pointer-events: none;
-}
 
 /*
  * The name of the resource an edge is waiting on.
@@ -1786,10 +1923,6 @@ button:disabled {
 .edge-label.cyclic {
   fill: var(--danger-ink);
   stroke: var(--field);
-}
-
-.wg-node-cyclic .graph-node-label {
-  fill: var(--danger-ink);
 }
 
 /*
@@ -2039,6 +2172,7 @@ button:disabled {
   gap: var(--sp-5);
   padding: var(--sp-4) var(--sp-6);
   flex-wrap: wrap;
+  min-width: 0;
 }
 
 .dock-transport-buttons {
@@ -2047,16 +2181,28 @@ button:disabled {
   flex: 0 0 auto;
 }
 
+/*
+ * The transport buttons.
+ *
+ * They are square and carry a single glyph, because the glyph is the
+ * whole label: `⏮`, `▶`/`⏸` and `⏭` are told apart by their shape, and
+ * the accessible name says what each one does.
+ */
 .dock-btn {
-  min-width: 44px;
+  min-width: 40px;
+  width: 40px;
   height: 40px;
-  padding: 0 12px;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   background: var(--field-3);
   border: none;
   border-radius: var(--r-sm);
   color: var(--field-ink-2);
-  font-size: var(--text-sm);
+  font-size: 16px;
   line-height: 1;
+  font-family: var(--sans);
   cursor: pointer;
   transition: background 0.15s ease, color 0.15s ease;
 }
@@ -2066,15 +2212,26 @@ button:disabled {
   color: var(--field-ink);
 }
 
+.dock-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+/*
+ * The play button.
+ *
+ * It is the one button that acts, rather than steps, so it is the one
+ * button that is filled.
+ */
 .dock-btn-play {
   background: var(--accent);
-  color: #fff;
+  color: #04121f;
   font-weight: 700;
 }
 
 .dock-btn-play:hover:not(:disabled) {
-  background: var(--accent-dark);
-  color: #fff;
+  background: var(--accent-ink);
+  color: #04121f;
 }
 
 .dock-scrub {
@@ -2083,6 +2240,19 @@ button:disabled {
   gap: var(--sp-4);
   flex: 1 1 260px;
   min-width: 0;
+}
+
+/*
+ * The track that holds the scrubber and the annotations.
+ *
+ * It is a positioned box so the annotation layer can be laid over the
+ * range input and the markers can be placed along it by percentage.
+ */
+.dock-scrub-track {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 120px;
+  padding-bottom: 14px;
 }
 
 .dock-scrubber {
@@ -2101,6 +2271,93 @@ button:disabled {
   border: none;
   outline: none;
   cursor: pointer;
+  display: block;
+  width: 100%;
+}
+
+/*
+ * The annotation track.
+ *
+ * It sits under the scrubber and carries the tick notches and the
+ * contention marks. It never takes a pointer, so it cannot block
+ * scrubbing.
+ */
+.dock-annotations {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 12px;
+  pointer-events: none;
+}
+
+/*
+ * A tick notch.
+ *
+ * One per tick, so the number of notches is the length of the run and the
+ * viewer can see how long it is without reading the counter.
+ */
+.dock-notch {
+  position: absolute;
+  top: 3px;
+  width: 1px;
+  height: 6px;
+  margin-left: -0.5px;
+  background: rgba(148, 163, 184, 0.32);
+}
+
+/*
+ * An amber contention mark.
+ *
+ * It says where the run stopped being peaceful, so a viewer scrubbing the
+ * timeline can see the trouble before they reach it.
+ */
+.dock-marker {
+  position: absolute;
+  top: 0;
+  width: 3px;
+  height: 12px;
+  margin-left: -1.5px;
+  border-radius: 1px;
+}
+
+.dock-marker-contention {
+  background: var(--warn);
+}
+
+/*
+ * The deadlock badge.
+ *
+ * A red `!` at the exact tick the deadlock was found on. It is a button,
+ * so it can be clicked to jump straight there.
+ */
+.dock-deadlock-badge {
+  position: absolute;
+  bottom: 8px;
+  width: 16px;
+  height: 16px;
+  margin-left: -8px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: var(--danger);
+  color: #fff;
+  font-family: var(--sans);
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1;
+  cursor: pointer;
+  box-shadow: 0 0 0 2px var(--field);
+  transition: transform 0.12s ease;
+}
+
+.dock-deadlock-badge:hover:not(:disabled) {
+  transform: scale(1.15);
+}
+
+.dock-deadlock-badge:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 
 .dock-scrubber::-webkit-slider-thumb {
@@ -2160,21 +2417,37 @@ button:disabled {
   text-transform: uppercase;
 }
 
+/*
+ * The speed group.
+ *
+ * The buttons inside it must not shrink.
+ *
+ * The group itself does not shrink, but the buttons did: they carried no
+ * `flex-shrink` of their own, so they inherited the flex default of 1.
+ * When the dock was tight the four buttons were squeezed, and the
+ * leftmost one — `0.5×`, whose monospace glyphs are the widest — was the
+ * one that lost the width and got clipped.
+ */
 .dock-speeds {
   display: flex;
   gap: var(--sp-1);
+  padding: 2px;
   flex: 0 0 auto;
+  flex-shrink: 0;
 }
 
 .dock-speed {
+  flex: 0 0 auto;
+  flex-shrink: 0;
   background: var(--field-3);
   border: none;
   color: var(--field-ink-2);
   border-radius: var(--r-pill);
-  padding: 6px 12px;
+  padding: 6px 10px;
   font-size: var(--text-sm);
   font-family: var(--mono);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
   cursor: pointer;
   transition: background 0.15s ease, color 0.15s ease;
 }
@@ -2301,9 +2574,25 @@ button:disabled {
   gap: 2px;
 }
 
+/*
+ * A row in the event list.
+ *
+ * The row is a single column.
+ *
+ * It used to be a grid with a fixed 48px first column and a `1fr` second
+ * column, left over from a layout that put a tick chip beside the
+ * sentence. The tick chip is not in the markup any more, and the grid was
+ * still there: the row's only child is the button, so the button was
+ * placed in the 48px column and the `1fr` column stayed empty. The
+ * sentence had about 48px to work in, so it wrapped one or two words per
+ * line and left most of the card blank.
+ *
+ * One column means the button takes the whole width of the row, and the
+ * sentence fills it.
+ */
 .console .event-list li {
   display: grid;
-  grid-template-columns: 48px minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
   align-items: baseline;
   gap: var(--sp-2);
   padding: var(--sp-1) var(--sp-2);
@@ -2313,21 +2602,45 @@ button:disabled {
   transition: background 0.12s ease;
 }
 
-.console .event-list.grouped li {
-  grid-template-columns: minmax(0, 1fr);
-}
-
 .console .event-list li:hover {
   background: var(--field-4);
 }
 
-.console .event-tick {
-  font-size: var(--text-xs);
-  color: var(--field-ink-3);
-  font-weight: 600;
+/*
+ * The sentence.
+ *
+ * It is the one element that carries the words, so it is given the whole
+ * width of the row: it grows to fill it, it is allowed to shrink to
+ * nothing so a long unbroken word cannot force the row wider than the
+ * panel, and it wraps as a whole sentence rather than being broken by a
+ * narrow sibling.
+ */
+.console .event-list .event-sentence {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
+  max-width: 100%;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
-.console .event-job {
+/*
+ * The job name inside the sentence.
+ *
+ * It is an inline element that has to be allowed to wrap with the rest
+ * of the sentence rather than pushing it to a line of its own.
+ */
+.console .event-list .event-job {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  white-space: normal;
   font-weight: 600;
   color: var(--field-ink);
 }
@@ -2748,6 +3061,88 @@ button:disabled {
 }
 
 /*
+ * The node inspector's block.
+ */
+.node-inspector {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  min-width: 0;
+}
+
+/*
+ * The state history of a job.
+ *
+ * It is the answer to "how did it get stuck", which is the question a
+ * deadlock investigation actually asks. Only the ticks where the state
+ * changed are listed, so the list is a story rather than a log.
+ */
+.node-history {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  min-width: 0;
+  padding-top: var(--sp-3);
+  border-top: 1px solid var(--field-line);
+}
+
+.node-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  min-width: 0;
+}
+
+.node-history-row {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-3);
+  min-width: 0;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--field-line);
+}
+
+.node-history-row:last-child {
+  border-bottom: none;
+}
+
+.node-history-tick {
+  flex: 0 0 auto;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--field-ink-3);
+  letter-spacing: 0.04em;
+}
+
+.node-history-state {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--field-ink);
+  overflow-wrap: anywhere;
+}
+
+.node-history-state.running {
+  color: #93c5fd;
+}
+
+.node-history-state.blocked {
+  color: #fcd34d;
+}
+
+.node-history-state.done {
+  color: #86efac;
+}
+
+.node-history-state.cancelled {
+  color: #fca5a5;
+}
+
+/*
  * The way out of a selection.
  *
  * It is a small action, so it is small: quiet, beside the heading it
@@ -2777,49 +3172,6 @@ button:disabled {
 .rail-clear:hover {
   background: var(--field-4);
   color: var(--field-ink);
-}
-
-/* ------------------------------------------------------------------ */
-/* The inspector tabs                                                  */
-/* ------------------------------------------------------------------ */
-
-.inspector-tabs {
-  display: flex;
-  gap: var(--sp-1);
-  padding: 4px;
-  background: var(--field-3);
-  border-radius: var(--r-card);
-}
-
-.inspector-tab {
-  flex: 1 1 0;
-  padding: var(--sp-2) var(--sp-3);
-  border: none;
-  border-radius: var(--r-sm);
-  background: transparent;
-  color: var(--field-ink-2);
-  font-family: var(--sans);
-  font-size: var(--text-sm);
-  font-weight: 600;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: background 0.15s ease, color 0.15s ease;
-}
-
-.inspector-tab:hover {
-  color: var(--field-ink);
-}
-
-.inspector-tab.active {
-  background: var(--field-4);
-  color: var(--field-ink);
-}
-
-.inspector-panel {
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-4);
-  min-width: 0;
 }
 
 /* ------------------------------------------------------------------ */
@@ -3096,16 +3448,17 @@ button:disabled {
 /* ------------------------------------------------------------------ */
 
 /*
- * The comparison table inside the inspector rail.
+ * The comparison table inside the inspector sidebar.
  *
- * The table is seven columns wide and the rail is 344px, so it does not
+ * The table is seven columns wide and the sidebar is 360px, so it does not
  * fit. The wrapper scrolls it sideways rather than letting it push past
- * the edge of the window: a table that runs off the screen is a table the
- * viewer cannot read.
+ * the edge of the sidebar: a table that runs off the screen is a table the
+ * viewer cannot read, and one that runs over the canvas is worse.
  */
 .console .comparison-wrap {
   min-width: 0;
   max-width: 100%;
+  overflow: hidden;
 }
 
 .console .comparison-table {
@@ -3133,8 +3486,16 @@ button:disabled {
 }
 
 /* The grid table, shared by the comparison. */
+/*
+ * The table keeps its natural width and the wrapper scrolls it.
+ *
+ * `width: 100%` on its own would let the table squeeze its columns until
+ * they were unreadable; the minimum width is what says "scroll me
+ * instead" once the columns stop fitting.
+ */
 .console .grid-table {
   width: 100%;
+  min-width: 520px;
   border-collapse: collapse;
   font-size: var(--text-sm);
 }
@@ -3274,11 +3635,11 @@ button:disabled {
 /* ------------------------------------------------------------------ */
 
 /*
- * The rail widths are not set here.
+ * The inspector width is not set here.
  *
- * The shell owns them, because it has to weigh the two rails against the
- * width the map actually needs rather than against a fixed breakpoint.
- * The `data-left` and `data-right` attributes on the shell carry that
+ * The shell owns it, because it has to weigh the inspector against the
+ * width the canvas actually needs rather than against a fixed
+ * breakpoint. The `data-inspector` attribute on the shell carries that
  * decision, so there is one rule for it and not two that can disagree.
  *
  * Only the header's own layout is handled here.
@@ -3289,58 +3650,110 @@ button:disabled {
     gap: var(--sp-3) var(--sp-4);
     padding: var(--sp-3) var(--sp-4);
   }
-}
 
-/*
- * A phone gives the map very little room.
- *
- * The rails keep their handles so they are never lost, but the handles are
- * thinner here — forty pixels each is a fifth of a phone screen — and the
- * field takes the rest. The map is the point of the screen, so it gets
- * what the handles can spare.
- */
-@media (max-width: 720px) {
-  /*
-   * A phone gives the map very little room.
-   *
-   * The rails keep their handles so they are never lost, and the handle
-   * is drawn to fit inside its column so it never sticks out past the
-   * edge of the screen. The map takes the space the gutters around the
-   * field would have had, because the map is the point of the screen.
-   */
-  .rail-handle {
-    width: 26px;
-  }
-
-  .console-rail-collapsed {
-    padding: var(--sp-4) 0;
+  .console-header-actions {
+    gap: var(--sp-2);
   }
 }
 
 /*
- * On a narrow screen the field is small enough that every corner has a
- * node in it.
+ * A narrow screen.
  *
- * The list goes to the top right, where the drawing has one node rather
- * than three, and it shrinks so it takes less of what little field there
- * is. The panel still floats: the map keeps its size either way.
+ * The canvas is the subject of the screen, so it is never allowed to be
+ * squeezed into a column. When the window cannot give the canvas the
+ * room it needs, the inspector closes — the shell's own rule decides
+ * that, and the `☰ Inspector` button brings it back.
+ *
+ * What is left here is the layout of the pieces that are still on screen.
  */
-@media (max-width: 720px) {
-  .event-overlay {
-    top: var(--sp-3);
-    right: var(--sp-3);
-    bottom: auto;
-    left: auto;
-    align-items: flex-end;
-  }
-
-  .event-overlay-open {
-    width: min(280px, calc(100% - var(--sp-6)));
-    max-height: 62%;
+@media (max-width: 760px) {
+  .console-header {
     padding: var(--sp-3);
   }
 
-  .event-overlay-summary {
+  .console-brand h1 {
+    font-size: var(--text-sm);
+  }
+
+  /*
+   * The controls take a line of their own.
+   *
+   * On a narrow screen the header cannot hold the brand, the view switch
+   * and every control on one line, so the controls wrap onto a second
+   * line and the outcome pill onto a third rather than being truncated.
+   */
+  .console-header-actions {
+    width: 100%;
+    margin-left: 0;
+  }
+
+  .outcome-pill {
+    order: 10;
+  }
+
+  /*
+   * The transport stacks.
+   *
+   * The buttons and the speeds keep their row, and the scrubber takes a
+   * row of its own, because a scrubber squeezed between two groups of
+   * buttons has no room to be scrubbed.
+   */
+  .dock-transport {
+    flex-wrap: wrap;
+    row-gap: var(--sp-2);
+  }
+
+  .dock-scrub {
+    order: 3;
+    flex: 1 1 100%;
+  }
+
+  .dock-speeds {
+    margin-left: auto;
+  }
+
+  /*
+   * The legend wraps rather than overflowing.
+   *
+   * Its three clusters are separate blocks with dividers between them,
+   * so on a narrow screen they stack instead of running off the edge.
+   */
+  .legend {
+    flex-wrap: wrap;
+    row-gap: var(--sp-2);
+  }
+
+  .legend-cluster {
+    border-left: none;
+    padding-left: 0;
+  }
+
+  .legend-cluster + .legend-cluster {
+    border-top: 1px solid var(--field-line);
+    padding-top: var(--sp-2);
+  }
+}
+
+/*
+ * A phone.
+ *
+ * The header's controls give up their labels rather than their room, so
+ * the outcome pill — the one thing that says what the viewer is looking
+ * at — always has somewhere to go.
+ */
+@media (max-width: 560px) {
+  .field-label {
     display: none;
+  }
+
+  .outcome-pill {
+    height: 32px;
+    padding: 0 12px;
+    font-size: 11px;
+  }
+
+  .map-toolbar-top {
+    flex-wrap: wrap;
+    row-gap: var(--sp-1);
   }
 }

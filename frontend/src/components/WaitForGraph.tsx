@@ -6,6 +6,11 @@
  * it shares the topology's palette exactly: the same job is the same
  * colour, and a cycle edge is the same red dash.
  *
+ * The nodes are the same **pill-cards** the topology map draws — an icon,
+ * a name and a status — so the two views read as one picture. What is
+ * different is where the cards sit: the wait-for graph keeps its own ring
+ * layout, because a cycle has to read as a closed ring.
+ *
  * The panel never renders an empty rectangle. With no edges it shows the
  * cluster's jobs arranged in a ring with an explicit statement of why
  * there is nothing to draw — an acyclic wait-for graph is the proof that a
@@ -15,12 +20,20 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import { layoutWaitForGraph } from '../layout'
-import { FIELD, FIELD_SEMANTIC, jobColor, stateColor } from '../tokens'
+import { FIELD_SEMANTIC } from '../tokens'
+import {
+  cardEdgePoint,
+  iconFor,
+  pillLabel,
+  pillWidth,
+  CARD_HEIGHT,
+  type TopologyNodeKind,
+} from '../topology'
 import type { TickSnapshot } from '../types'
+import { NodeCard, type NodeCardTone } from './NodeCard'
 
 interface Props {
   snapshot: TickSnapshot | null
-  jobIds: string[]
   jobNames: Record<string, string>
   cycle: string[]
   /**
@@ -127,67 +140,39 @@ function nodeRadius(ringSize: number): number {
 /**
  * The size of a job name, so it fits inside its card.
  *
- * A job name is set in the middle of the circle, and the longest one in the
- * graph has to fit within the circle's width. The name is measured rather
- * than guessed, so a short name keeps its size and a long one is reduced
- * to fit instead of running out past the edge of the card.
+ * The card sizes itself from the name, the same way the topology's cards
+ * do, so the two views draw identical shapes. The name is never shrunk to
+ * fit a fixed card: the card is sized for the name instead.
  */
-const LABEL_MAX_FONT = 22
-const LABEL_MIN_FONT = 13
+const CARD_MIN_WIDTH = 132
 
 /**
- * Measure the width of a string in the label's typeface.
+ * The card width for a job name.
  *
- * The measurement is done once per string and cached, because the same
- * job names are laid out on every tick.
+ * It is the width the shared card needs to hold the icon, the name and
+ * the status badge, with a floor so that a very short name still gets a
+ * card worth looking at.
  */
-const labelWidthCache = new Map<string, number>()
-
-function measureLabel(text: string, fontSize: number): number {
-  const key = `${fontSize}:${text}`
-  const cached = labelWidthCache.get(key)
-  if (cached !== undefined) return cached
-
-  let width = text.length * fontSize * 0.56
-  if (typeof document !== 'undefined') {
-    const canvas = getMeasurementCanvas()
-    if (canvas) {
-      const context = canvas.getContext('2d')
-      if (context) {
-        context.font = `700 ${fontSize}px sans-serif`
-        width = context.measureText(text).width
-      }
-    }
-  }
-  labelWidthCache.set(key, width)
-  return width
-}
-
-let measurementCanvas: HTMLCanvasElement | null = null
-
-function getMeasurementCanvas(): HTMLCanvasElement | null {
-  if (measurementCanvas) return measurementCanvas
-  if (typeof document === 'undefined') return null
-  measurementCanvas = document.createElement('canvas')
-  return measurementCanvas
+function cardWidthFor(name: string): number {
+  return Math.max(pillWidth(pillLabel(name)), CARD_MIN_WIDTH)
 }
 
 /**
- * The font size for a job name that has to fit inside a card of the given
- * radius.
+ * The status of a job, as the badge on its card.
  *
- * The name is given the largest size it can take while still fitting
- * inside the card, up to the size the label is normally set at.
+ * The words and the tones are the same ones the topology map uses, so a
+ * job that is blocked looks blocked in both views.
  */
-function labelFontSize(text: string, radius: number): number {
-  // The card is a circle, so the widest a centred name can be is the
-  // chord across it, a little less than its diameter.
-  const available = radius * 1.85
-  const natural = measureLabel(text, LABEL_MAX_FONT)
-  if (natural <= available) return LABEL_MAX_FONT
-
-  const scaled = Math.floor((LABEL_MAX_FONT * available) / natural)
-  return Math.max(LABEL_MIN_FONT, scaled)
+function statusFor(state: string, cyclic: boolean): {
+  text: string
+  tone: NodeCardTone
+} {
+  if (cyclic) return { text: 'cycle', tone: 'cycle' }
+  if (state === 'BLOCKED') return { text: 'blocked', tone: 'blocked' }
+  if (state === 'RUNNING') return { text: 'running', tone: 'running' }
+  if (state === 'DONE') return { text: 'done', tone: 'ready' }
+  if (state === 'CANCELLED') return { text: 'cancelled', tone: 'cycle' }
+  return { text: 'ready', tone: 'ready' }
 }
 
 /**
@@ -275,7 +260,6 @@ function separateLabels<T extends { labelX: number; labelY: number }>(
 
 export function WaitForGraph({
   snapshot,
-  jobIds,
   jobNames,
   cycle,
   emphasis = true,
@@ -328,10 +312,39 @@ export function WaitForGraph({
   }, [])
 
   /*
+   * The card the jobs are drawn on.
+   *
+   * Every job on the ring gets the same card, so the ring is sized for
+   * the widest of them. The card is the same shape as the topology's, so
+   * the two views draw identical pills.
+   */
+  const cardWidth = useMemo(() => {
+    let widest = 0
+    for (const job of snapshot?.jobs ?? []) {
+      const name = jobNames[job.job_id] ?? job.job_id
+      widest = Math.max(widest, cardWidthFor(name))
+    }
+    return widest || CARD_MIN_WIDTH
+  }, [snapshot, jobNames])
+
+  /*
    * The radius the cards are drawn at, worked out before the ring is laid
    * out, so the ring is sized for the cards that will appear on it.
+   *
+   * The cards are pills now, not circles, so the room each one needs
+   * around its position is half its width — which is more than the old
+   * circle radius. The ring has to leave that much room or two
+   * neighbouring cards would touch.
    */
   const cardRadius = nodeRadius(Math.min(area.width, area.height))
+
+  /*
+   * The room the ring leaves around each job's position.
+   *
+   * It is the clearance of the card itself, so the ring is laid out for
+   * the shape that is actually drawn on it.
+   */
+  const nodeClearance = Math.max(cardRadius, cardWidth / 2 + 10)
 
   /*
    * The space the graph is drawn in.
@@ -356,10 +369,10 @@ export function WaitForGraph({
             drawSpace.height,
             drawSpace.width,
             drawSpace.height,
-            cardRadius,
+            nodeClearance,
           )
         : null,
-    [snapshot, cycle, drawSpace, cardRadius],
+    [snapshot, cycle, drawSpace, nodeClearance],
   )
 
   if (!snapshot || !graph) {
@@ -376,7 +389,6 @@ export function WaitForGraph({
 
   const inCycle = new Set(cycle)
   const hasEdges = snapshot.wait_edges.length > 0
-  const radius = cardRadius
 
   /*
    * The edges, worked out before they are drawn.
@@ -394,22 +406,29 @@ export function WaitForGraph({
       if (!from || !to) return null
 
       /*
-       * The edge is trimmed back to the rim of each node card, so the
+       * The edge is trimmed back to the edge of each node card, so the
        * arrowhead lands on the card instead of disappearing underneath
        * it, and the line never runs through the job's name.
+       *
+       * The card is a rectangle rather than a circle, so the boundary is
+       * found by walking out from the centre along the direction of the
+       * line — the same trimming the topology map uses.
        */
-      const dx = to.x - from.x
-      const dy = to.y - from.y
+      const start = cardEdgePoint(from, to, cardWidth, CARD_HEIGHT)
+      const end = cardEdgePoint(to, from, cardWidth, CARD_HEIGHT)
+
+      const dx = end.x - start.x
+      const dy = end.y - start.y
       const distance = Math.max(Math.hypot(dx, dy), 1)
-      const unitX = dx / distance
-      const unitY = dy / distance
-      const start = {
-        x: from.x + unitX * radius,
-        y: from.y + unitY * radius,
-      }
-      const end = {
-        x: to.x - unitX * (radius + 6),
-        y: to.y - unitY * (radius + 6),
+
+      /*
+       * The arrowhead sits just outside the card it points at, so it does
+       * not disappear underneath the pill.
+       */
+      const headGap = 6
+      const endPoint = {
+        x: end.x - (dx / distance) * headGap,
+        y: end.y - (dy / distance) * headGap,
       }
 
       // Bow the edge out from the centre so parallel edges stay
@@ -424,7 +443,7 @@ export function WaitForGraph({
         y: midY + (dx / distance) * bowDepth,
       }
 
-      const path = `M ${start.x} ${start.y} Q ${control.x} ${control.y} ${end.x} ${end.y}`
+      const path = `M ${start.x} ${start.y} Q ${control.x} ${control.y} ${endPoint.x} ${endPoint.y}`
 
       /*
        * The label is placed on the curve, pushed away from the centre
@@ -442,8 +461,8 @@ export function WaitForGraph({
         control,
         end,
         [
-          { x: from.x, y: from.y, r: radius + 18 },
-          { x: to.x, y: to.y, r: radius + 18 },
+          { x: from.x, y: from.y, r: nodeClearance },
+          { x: to.x, y: to.y, r: nodeClearance },
         ],
       )
       /*
@@ -479,7 +498,7 @@ export function WaitForGraph({
       width: graph.width,
       height: graph.height,
     })
-  }, [graph, snapshot, radius, inCycle])
+  }, [graph, snapshot, cardWidth, nodeClearance, inCycle])
 
   return (
     <div className="graph-shell">
@@ -561,10 +580,7 @@ export function WaitForGraph({
             if (!position || !job) return null
 
             const cyclic = inCycle.has(jobId)
-            const identity = jobColor(jobId, jobIds)
-            const state = stateColor(job.state)
             const name = jobNames[jobId] ?? jobId
-            const labelSize = labelFontSize(name, radius)
 
             /*
              * The conflict, and the context around it.
@@ -579,64 +595,41 @@ export function WaitForGraph({
             const dimmed = emphasis && !emphasised
             const isSelected = selected === jobId
 
+            /*
+             * The card.
+             *
+             * It is the same card the topology map draws — an icon, a
+             * name and a status — so the two views share one visual
+             * language. The name is shortened by the same rule, so a long
+             * job name reads the same way in both.
+             */
+            const shortName = pillLabel(name)
+            const status = statusFor(job.state, cyclic)
+
             return (
-              <g
+              <NodeCard
                 key={jobId}
+                kind="job"
+                icon={iconFor({ kind: 'job' as TopologyNodeKind, tier: 'replicas' })}
+                name={shortName}
+                statusText={status.text}
+                statusTone={status.tone}
+                cardWidth={cardWidth}
+                cardHeight={CARD_HEIGHT}
+                contentScale={1}
+                x={position.x}
+                y={position.y}
                 className={[
                   'wg-node',
                   cyclic ? 'wg-node-cyclic' : '',
+                  cyclic ? 'map-node-cycle' : '',
                   dimmed ? 'map-node-dim' : '',
                   isSelected ? 'map-node-selected' : '',
                 ]
                   .filter(Boolean)
-                  .join(' ')}
+                  .join(' ')}                ariaLabel={`Job ${name}, ${job.state.toLowerCase()}`}
                 onClick={() => onSelect?.(isSelected ? null : jobId)}
-                role="button"
-                tabIndex={0}
-                aria-label={`Job ${jobNames[jobId] ?? jobId}, ${job.state.toLowerCase()}`}
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter' || event.key === ' ') {
-                    event.preventDefault()
-                    onSelect?.(isSelected ? null : jobId)
-                  }
-                }}
-              >
-                <circle
-                  cx={position.x}
-                  cy={position.y}
-                  r={radius}
-                  fill={cyclic ? '#2a1215' : FIELD.surface}
-                  stroke={cyclic ? FIELD_SEMANTIC.danger : identity}
-                  strokeWidth={cyclic ? 3 : 2}
-                />
-                {/* The state dot carries the semantic colour; the ring carries
-                    the identity colour. Two channels, one node. */}
-                <circle
-                  cx={position.x}
-                  cy={position.y - NODE_RADIUS - 12}
-                  r={6}
-                  fill={state}
-                  aria-hidden="true"
-                />
-                <text
-                  x={position.x}
-                  y={position.y - 2}
-                  textAnchor="middle"
-                  className="graph-node-label"
-                  style={{ fontSize: labelSize }}
-                >
-                  {name}
-                </text>
-                <text
-                  x={position.x}
-                  y={position.y + 22}
-                  textAnchor="middle"
-                  className="graph-node-state"
-                  style={{ fontSize: Math.max(11, Math.round(labelSize * 0.64)) }}
-                >
-                  {job.state.toLowerCase()}
-                </text>
-              </g>
+              />
             )
           })}
         </svg>

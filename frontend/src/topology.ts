@@ -1,38 +1,42 @@
 /**
- * The circular topology of the resource-allocation graph.
+ * The semantic tier layout of the resource-allocation graph.
  *
- * The drawing is modelled on a network graph console: a free-form canvas
- * where the nodes are circles, the labels float above them on small dark
- * pills, and the edges are thin coloured lines with arrowheads. A node's
- * size carries meaning, and so does the colour of the line leaving it.
+ * The drawing is a set of **pill-cards** arranged in **semantic tiers**,
+ * the way a trace viewer arranges the spans of a request:
  *
- * Two kinds of node share the canvas:
+ *   - **Storage** at the top — the write-ahead-log segments and the disk
+ *     groups. These are the things the cluster writes to.
+ *   - **Coordination** in the middle — the replication lock and the jobs
+ *     that maintain the cluster (the compactor, the monitor). These are
+ *     the things that arbitrate.
+ *   - **Replicas** at the bottom — the jobs that replicate. These are the
+ *     things that contend.
  *
- *   - A **job** is a big circle. A job is a process, so it is a peer of
- *     every other job, and it sits on the outer ring.
- *   - A **lock** is a smaller circle in a cooler colour. A lock is
- *     something a job reaches inward for, so it sits on the inner ring and
- *     the contested ones are the ones nearest the middle.
- *
- * The edges run job → lock (the request) and lock → job (the ownership).
- * Splitting them this way is what makes the picture legible: a reader
- * follows a job inward to the lock it wants, sees who holds it, and follows
- * that holder back out. The deadlock closes into a visible loop of
- * alternating requests and holdings.
+ * The tiers come from the *workload*, not from the current tick, so the
+ * architecture of the cluster is visible from the first frame — before a
+ * single lock is contested. The contention is then drawn on top of a
+ * structure that was already there.
  *
  * ## Stable positions
  *
- * A node's place on the ring is decided by its **identity**, not by its
- * current state. A job that is running on one tick and blocked on the next
- * keeps the same angle on both, so the viewer can follow it through the
- * run instead of re-finding it every tick. This is why the layout keeps a
- * stable ordering of the jobs and derives every angle from that ordering
- * rather than from the conflict.
+ * A node's place is decided by its **identity**, not by its current state.
+ * A job that is running on one tick and blocked on the next keeps the
+ * same coordinates on both, so the viewer can follow it through the run
+ * instead of re-finding it every tick. This is why the layout keeps a
+ * stable ordering within each tier and derives every coordinate from that
+ * ordering rather than from the conflict.
+ *
+ * ## Node anatomy
+ *
+ * Every node is the same shape: a rounded pill carrying an entity icon on
+ * the left, the name in the middle, and a status badge on the right. The
+ * icon says *what* the node is and the badge says *what state* it is in,
+ * so neither has to be inferred from the other.
  *
  * ## Sizing
  *
- * A circle's radius says how much the node matters right now. A job in the
- * deadlock cycle is the largest thing on the canvas, a blocked job is
+ * The card's size says how much the node matters right now. A job in the
+ * deadlock cycle is the biggest thing on the canvas, a blocked job is
  * smaller than that but larger than an idle one, and a lock nobody is
  * waiting for is the smallest thing there. The size is a continuous
  * function of the node's involvement in the conflict, so a node does not
@@ -56,14 +60,22 @@ export type TopologyNodeKind = 'job' | 'resource'
  */
 export type TopologyTone = 'job' | 'resource' | 'cycle' | 'idle'
 
+/**
+ * The semantic tier a node sits in.
+ *
+ * The tier decides the band the node is drawn in, and the band decides the
+ * architecture the viewer reads off the picture.
+ */
+export type TopologyTier = 'storage' | 'coordination' | 'replicas'
+
 export interface TopologyNode {
   id: string
   kind: TopologyNodeKind
   name: string
-  /** The label on the pill above the node. */
+  /** The label on the card. */
   shortName: string
   position: TopologyPoint
-  /** The radius of the circle drawn for this node. */
+  /** The size of the node, in user units. */
   radius: number
   tone: TopologyTone
   /** True when the node is part of the deadlock cycle. */
@@ -83,21 +95,33 @@ export interface TopologyNode {
   heldBy?: string
   /** The kind of lock, for locks only. */
   resourceKind?: string
+  /** The tier this node is drawn in. */
+  tier: TopologyTier
+  /** The glyph drawn on the left of the card. */
+  icon: string
+  /** The status word drawn on the right of the card. */
+  statusText: string
   /**
-   * Which way the label pill floats away from the node.
+   * The semantic tone of the status badge.
    *
-   * 'up' puts the pill above the circle, 'down' puts it below, and 'left'
-   * and 'right' put it beside it. The side grows away from the centre of
-   * the map, so a node on the lower half has its pill below it and the
-   * pill lands in open space.
-   *
-   * A sideways pill matters on a narrow field. The bottom of the drawing
-   * holds the quiet locks, and their pills are wider than the space
-   * between them once the drawing has been pulled in, so they meet. A
-   * pill that grows sideways finds the empty space either side of the
-   * node instead.
+   * It is one of the same five words the legend explains, so the card and
+   * the legend can never disagree about what a colour means.
    */
-  labelSide: 'up' | 'down' | 'left' | 'right'
+  statusTone: 'ready' | 'running' | 'blocked' | 'cycle' | 'held'
+  /** The width of the card, in user units. */
+  cardWidth: number
+  /** The height of the card, in user units. */
+  cardHeight: number
+  /**
+   * How much the contents of the card have to shrink to fit it.
+   *
+   * A card is sized to hold its icon, its name and its badge, and the
+   * narrow field narrows the card. The text does not narrow on its own —
+   * a font size is a font size — so the drawing scales the contents by
+   * this factor. At 1 the contents fill the card exactly; below 1 they
+   * have been squeezed to fit.
+   */
+  contentScale: number
   /**
    * The kind of change the node took part in on this tick.
    *
@@ -124,10 +148,14 @@ export interface TopologyEdge {
   from: TopologyPoint
   /** The node the edge arrives at. */
   to: TopologyPoint
-  /** The radius of the node the edge leaves. */
-  fromRadius: number
-  /** The radius of the node the edge arrives at. */
-  toRadius: number
+  /** The width of the card the edge leaves. */
+  fromWidth: number
+  /** The height of the card the edge leaves. */
+  fromHeight: number
+  /** The width of the card the edge arrives at. */
+  toWidth: number
+  /** The height of the card the edge arrives at. */
+  toHeight: number
   /** The job the edge is about. */
   jobId: string
   /** The lock the edge is about, for the edges that touch a lock. */
@@ -136,8 +164,12 @@ export interface TopologyEdge {
    * 'request' runs from a job to the lock it wants.
    *
    * 'ownership' runs from a lock to the job that holds it.
+   *
+   * 'structure' runs from a job to a lock it has held at some point in the
+   * run. It is the architecture, drawn faintly, and it is there before any
+   * lock is contested.
    */
-  relation: 'request' | 'ownership'
+  relation: 'request' | 'ownership' | 'structure'
   /** True when the edge is part of the deadlock cycle. */
   cyclic: boolean
   /** True when the edge is part of the conflict. */
@@ -150,15 +182,17 @@ export interface Topology {
   jobs: TopologyNode[]
   resources: TopologyNode[]
   edges: TopologyEdge[]
-  /** The outer radius of the job ring. */
+  /** The bands the nodes are drawn in, with their labels. */
+  tiers: TopologyBand[]
+  /** The half-width of the drawing. */
   jobRadius: number
-  /** The radius of the lock ring. */
+  /** The half-width of the resource band. */
   resourceRadius: number
   /**
    * How far the drawing is pulled in from the sides.
    *
-   * The guide rings are drawn with it, so they follow the nodes that sit
-   * on them rather than cutting across them.
+   * The guide bands are drawn with it, so they follow the nodes that sit
+   * in them rather than cutting across them.
    */
   fieldSquash: number
   centre: TopologyPoint
@@ -174,108 +208,155 @@ export interface Topology {
 }
 
 /**
- * The radius of the ring the jobs sit on.
+ * One horizontal band of the drawing.
  *
- * The jobs are circles rather than cards, so the ring does not have to be
- * as wide as it was: what has to fit around a circle is the circle and
- * the label pill above it, not a 300px card.
+ * The band is the tier: a label, a centre line, and the nodes that sit in
+ * it. The label is drawn at the left edge so the architecture reads off
+ * the picture without a legend.
  */
-export const JOB_RING_RADIUS = 300
+export interface TopologyBand {
+  /** The tier this band holds. */
+  tier: TopologyTier
+  /** The word drawn at the left edge of the band. */
+  label: string
+  /** The vertical centre of the band. */
+  y: number
+  /** The nodes in the band, in the order they are drawn. */
+  nodes: TopologyNode[]
+}
+
+/* ------------------------------------------------------------------ */
+/* The card metrics                                                     */
+/* ------------------------------------------------------------------ */
 
 /**
- * The radius of the ring the locks sit on.
+ * The height of every card.
  *
- * The gap between the rings is where the request edges live. It is wide
- * enough that two lines leaving the same job do not lie on top of one
- * another.
+ * One height for all of them, so a row of cards reads as a row. The
+ * width is what carries the name, and it is measured from the text.
  */
-export const RESOURCE_RING_RADIUS = 168
+export const CARD_HEIGHT = 34
 
 /**
- * The radius of a lock nobody is waiting for.
+ * The radius of the round end of a card.
  *
- * The locks the viewer came to look at sit on the inner ring, where the
- * requests to them are short and the loop they belong to is tight. A lock
- * nobody is waiting for is pushed out past them, towards the quiet jobs,
- * so it cannot crowd the middle of the drawing.
+ * A card is a pill, so the corner radius is half the height: the two
+ * ends are semicircles and the body is a straight edge between them.
  */
-export const IDLE_RESOURCE_RING_RADIUS = 232
+export const CARD_RADIUS = CARD_HEIGHT / 2
+
+/** The room the icon takes at the left end of a card. */
+export const CARD_ICON_WIDTH = 26
+
+/** The room the status badge takes at the right end of a card. */
+export const CARD_BADGE_WIDTH = 46
+
+/** The padding inside a card, at each end and between the parts. */
+export const CARD_PADDING = 10
 
 /**
- * How much the rings are squashed vertically.
+ * The width of a character in the card's label.
  *
- * A gentle squash: the canvas is wider than it is tall, and a circle
- * squashed too hard stops reading as a circle.
+ * The label is set at 14px in a 600-weight sans face, so a character is
+ * about 7.6 user units wide.
  */
-export const RING_SQUASH = 0.92
+export const CHAR_WIDTH = 7.6
 
 /**
- * The narrowest the drawing is allowed to get.
+ * The width of the card that carries a label.
  *
- * A phone gives the field a tall, narrow shape, and the topology is wider
- * than it is tall. Left alone, the fit has to shrink the whole graph to
- * make it fit the width, and the labels end up too small to read. So the
- * drawing narrows instead: the rings are pulled in from the sides while
- * the angles stay the same, which keeps the arrangement and the order of
- * the nodes exactly as they were and only changes the shape of the field
- * they sit in.
- *
- * Below this the field is so narrow that nothing would fit, so the
- * drawing keeps its natural width and the viewer pans.
- */
-export const MIN_FIELD_SQUASH = 0.52
-
-/** The radius of a job that is in the deadlock cycle. */
-export const CYCLE_JOB_RADIUS = 46
-
-/** The radius of a job that is blocked but not in the cycle. */
-export const BLOCKED_JOB_RADIUS = 38
-
-/** The radius of a job that is running. */
-export const RUNNING_JOB_RADIUS = 34
-
-/** The radius of a job with nothing to do. */
-export const QUIET_JOB_RADIUS = 27
-
-/** The radius of a lock that is part of the deadlock cycle. */
-export const CYCLE_LOCK_RADIUS = 25
-
-/** The radius of a lock somebody is waiting for. */
-export const CONTENDED_LOCK_RADIUS = 21
-
-/** The radius of a lock nobody is waiting for. */
-export const QUIET_LOCK_RADIUS = 15
-
-/**
- * The width of a character in the label font.
- *
- * The label on a pill is 17 user units tall, so a character is much
- * narrower than it was when the name was drawn at 30px inside a card.
- */
-export const CHAR_WIDTH = 9.6
-
-/** The padding inside a label pill. */
-const PILL_PADDING = 22
-
-/**
- * The width of the pill that carries a label.
- *
- * The pill is measured from the text it has to hold, so a short name gets a
- * short pill and a long one gets a long pill, and neither is clipped.
+ * The width is measured from the text it has to hold, so a short name
+ * gets a short card and a long one gets a long card, and neither is
+ * clipped. The icon and the badge are added on top of the text because
+ * they are drawn beside it.
  */
 export function pillWidth(label: string): number {
-  return Math.round(label.length * CHAR_WIDTH + PILL_PADDING)
+  return Math.round(
+    label.length * CHAR_WIDTH +
+      CARD_ICON_WIDTH +
+      CARD_BADGE_WIDTH +
+      CARD_PADDING * 2,
+  )
 }
+
+/**
+ * The minimum width of a card.
+ *
+ * A card with no name on it would still have to carry its icon and its
+ * badge, so it cannot be narrower than the two of them plus the padding.
+ */
+export const MIN_CARD_WIDTH =
+  CARD_ICON_WIDTH + CARD_BADGE_WIDTH + CARD_PADDING * 2
+
+/* ------------------------------------------------------------------ */
+/* The bands                                                            */
+/* ------------------------------------------------------------------ */
+
+/**
+ * The vertical distance between the centres of two bands.
+ *
+ * Three bands with this much between them leave room for the cards in
+ * one band to sit clear of the cards in the next, and for the structural
+ * edges between them to be read as connections rather than as clutter.
+ */
+export const BAND_SPACING = 132
+
+/**
+ * The tier a resource belongs to, from its kind.
+ *
+ * A disk and a write-ahead-log segment are storage: they are what the
+ * cluster writes to. A replication lock arbitrates between the replicas,
+ * so it sits in the coordination band.
+ */
+export function resourceTier(kind: string | undefined): TopologyTier {
+  if (kind === 'disk' || kind === 'log_segment') return 'storage'
+  return 'coordination'
+}
+
+/**
+ * The tier a job belongs to, from its role.
+ *
+ * A replica is the thing that contends for the log segments, so it sits
+ * in the bottom band. A compactor and a monitor maintain the cluster
+ * rather than replicate it, so they sit with the coordination layer.
+ */
+export function jobTier(role: string | undefined): TopologyTier {
+  if (role === 'replica') return 'replicas'
+  return 'coordination'
+}
+
+/**
+ * The label of a band.
+ *
+ * The tiers are named for what they are in the cluster's architecture.
+ */
+export const TIER_LABELS: Record<TopologyTier, string> = {
+  storage: 'Storage',
+  coordination: 'Coordination',
+  replicas: 'Replicas',
+}
+
+/**
+ * The order the bands are drawn in, top to bottom.
+ *
+ * Storage is at the top because it is what everything else writes to, and
+ * the replicas are at the bottom because they are the ones that reach for
+ * it. Reading the picture from the top down is reading it from the
+ * resource to the requester.
+ */
+export const TIER_ORDER: TopologyTier[] = ['storage', 'coordination', 'replicas']
 
 /**
  * Shorten a name to the word that tells two nodes apart.
  *
- * The pill is a fixed height and the names are long — "Replica APAC
+ * The card is a fixed height and the names are long — "Replica APAC
  * secondary" — so the qualifiers that do not distinguish anything are
  * dropped. The word that survives is the one that does.
  */
 export function pillLabel(name: string): string {
-  const cleaned = name.replace(/^(WAL |Log |Cluster |Replication )\s*/i, '').trim()
+  const cleaned = name
+    .replace(/^(WAL |Log |Cluster |Replication )\s*/i, '')
+    .trim()
   if (cleaned.length <= 14) return cleaned
   const words = cleaned.split(/\s+/)
   // The last word first: "Replica APAC" reads better as "APAC".
@@ -283,50 +364,6 @@ export function pillLabel(name: string): string {
     return words[words.length - 1]
   }
   return cleaned.slice(0, 13) + '…'
-}
-
-/**
- * Choose the side a label pill floats to.
- *
- * A pill is wider than the circle it names, so two pills on nearby nodes
- * touch unless they grow in different directions. Sending every pill the
- * same way puts them all in one horizontal band, which is exactly where
- * they pile up. The side is therefore taken from where the node sits on
- * the map: a node above the middle of the map has its pill above it, and
- * a node below the middle has its pill below it.
- *
- * The locks are the exception, and the two lock rings want opposite
- * things. The contended locks sit on the inner ring, where the job ring
- * is outside them, so a lock pill that grows outwards lands on the job
- * next to it — they send their pills towards the middle instead, where
- * there is nothing to collide with. The quiet locks sit on the outer
- * ring, and the middle is already taken by the contended pills, so they
- * send theirs away from the drawing, into the empty space below.
- *
- * @param y       The vertical position of the node in map coordinates.
- * @param kind    What kind of node the pill belongs to.
- * @param outer   True for a lock on the outer, quiet ring.
- */
-function labelSideFor(
-  x: number,
-  y: number,
-  kind: 'job' | 'resource',
-  outer = false,
-): 'up' | 'down' | 'left' | 'right' {
-  // A small dead band in the middle keeps a node at the centre from
-  // flicking its pill between the two sides.
-  if (Math.abs(y) < 20) return 'up'
-  if (kind === 'resource') {
-    /*
-     * The quiet locks sit at the bottom of the drawing, side by side.
-     * Their pills are wider than the gap between them once the drawing
-     * has been pulled in to fit a narrow field, so they grow sideways
-     * instead — away from each other, into the space either side.
-     */
-    if (outer) return x >= 0 ? 'right' : 'left'
-    return y > 0 ? 'up' : 'down'
-  }
-  return y > 0 ? 'down' : 'up'
 }
 
 /**
@@ -410,13 +447,15 @@ function lockActivity(
       }
       if (raw.includes(' blocked on ')) {
         activity = activity ?? 'blocked'
-        continue
       }
     }
   }
 
   // A lock whose holder was just cancelled is being handed on.
-  if (holder && snapshot.events.some((raw) => raw.startsWith(`${holder} cancelled`))) {
+  if (
+    holder &&
+    snapshot.events.some((raw) => raw.startsWith(`${holder} cancelled`))
+  ) {
     activity = 'recovered'
   }
 
@@ -424,16 +463,150 @@ function lockActivity(
 }
 
 /**
- * A stable order for the jobs, so a node keeps its place between ticks.
+ * The status badge of a node.
  *
- * The order is by name, which does not change during a run. Sorting by
- * anything that depends on the current state — whether the job is in the
- * cycle, whether it is blocked — would move the nodes every tick and the
- * viewer would lose track of them, which is exactly what the drawing has
- * to prevent.
+ * A job carries its own state. A lock carries whether it is held and
+ * whether it is being fought over, because a lock has no state of its own
+ * — what matters about a lock is who has it.
  */
-function stableJobOrder(jobIds: string[]): string[] {
-  return [...jobIds].sort((a, b) => a.localeCompare(b))
+function statusFor(node: {
+  kind: TopologyNodeKind
+  state?: string
+  inCycle: boolean
+  contendedBy?: string
+  heldBy?: string
+}): { statusText: string; statusTone: TopologyNode['statusTone'] } {
+  if (node.inCycle) return { statusText: 'cycle', statusTone: 'cycle' }
+
+  if (node.kind === 'job') {
+    switch (node.state) {
+      case 'RUNNING':
+        return { statusText: 'running', statusTone: 'running' }
+      case 'BLOCKED':
+        return { statusText: 'blocked', statusTone: 'blocked' }
+      case 'DONE':
+        return { statusText: 'done', statusTone: 'ready' }
+      case 'CANCELLED':
+        return { statusText: 'cancelled', statusTone: 'cycle' }
+      default:
+        return { statusText: 'ready', statusTone: 'ready' }
+    }
+  }
+
+  if (node.contendedBy) return { statusText: 'wanted', statusTone: 'blocked' }
+  if (node.heldBy) return { statusText: 'held', statusTone: 'running' }
+  return { statusText: 'free', statusTone: 'ready' }
+}
+
+/**
+ * The glyph drawn on the left of a card.
+ *
+ * The glyph says what kind of thing the node is, so a viewer never has to
+ * infer it from the name. The three shapes are told apart by silhouette as
+ * well as by colour.
+ */
+export function iconFor(node: {
+  kind: TopologyNodeKind
+  tier: TopologyTier
+}): string {
+  if (node.kind === 'job') return '◆'
+  if (node.tier === 'storage') return '▤'
+  return '⬡'
+}
+
+/**
+ * The size of a node.
+ *
+ * The size is a function of how much the node is involved in the
+ * conflict. The cycle is the biggest thing on the canvas, a blocked node
+ * is next, a running node is next, and an idle node is the smallest. The
+ * steps between them are wide enough to be seen as a difference.
+ */
+export const CYCLE_JOB_RADIUS = 46
+export const BLOCKED_JOB_RADIUS = 38
+export const RUNNING_JOB_RADIUS = 34
+export const QUIET_JOB_RADIUS = 27
+export const CYCLE_LOCK_RADIUS = 25
+export const CONTENDED_LOCK_RADIUS = 21
+export const QUIET_LOCK_RADIUS = 15
+
+/**
+ * How much the bands are squashed horizontally.
+ *
+ * A gentle squash: the canvas is wider than it is tall, and a card
+ * squashed too hard stops reading as a card.
+ */
+export const RING_SQUASH = 0.92
+
+/**
+ * The narrowest the drawing is allowed to get.
+ *
+ * A phone gives the field a tall, narrow shape, and the topology is wider
+ * than it is tall. Left alone, the fit has to shrink the whole graph to
+ * make it fit the width, and the labels end up too small to read. So the
+ * drawing narrows instead: the bands are pulled in from the sides while
+ * the ordering stays the same, which keeps the arrangement and the order
+ * of the nodes exactly as they were and only changes the shape of the field
+ * they sit in.
+ *
+ * Below this the field is so narrow that nothing would fit, so the
+ * drawing keeps its natural width and the viewer pans.
+ */
+export const MIN_FIELD_SQUASH = 0.52
+
+/**
+ * The half-width of a band.
+ *
+ * The band is as wide as the widest card in it plus the gap between
+ * cards, and the drawing is as wide as its widest band. The half-width is
+ * what each band is centred on.
+ */
+export const BAND_HALF_WIDTH = 430
+
+/**
+ * The gap between two cards in the same band.
+ *
+ * The cards are pills with rounded ends, so they need room between them
+ * or their ends touch.
+ */
+export const CARD_GAP = 18
+
+/**
+ * The point on the boundary of a card, along the line to the other card.
+ *
+ * The line has to stop at the edge of the card, not at its centre, or the
+ * arrowhead disappears under the node. A card is a rectangle, so the
+ * boundary is found by walking out from the centre along the direction of
+ * the line until the rectangle is left.
+ */
+export function cardEdgePoint(
+  from: TopologyPoint,
+  to: TopologyPoint,
+  width: number,
+  height: number,
+): TopologyPoint {
+  const dx = to.x - from.x
+  const dy = to.y - from.y
+  if (dx === 0 && dy === 0) return { x: from.x, y: from.y }
+
+  const halfWidth = width / 2
+  const halfHeight = height / 2
+
+  /*
+   * How far the line has to travel to leave the rectangle.
+   *
+   * The line leaves through whichever edge it reaches first: the left or
+   * right edge if it is mostly horizontal, the top or bottom edge if it
+   * is mostly vertical.
+   */
+  const scaleX = dx === 0 ? Infinity : halfWidth / Math.abs(dx)
+  const scaleY = dy === 0 ? Infinity : halfHeight / Math.abs(dy)
+  const scale = Math.min(scaleX, scaleY)
+
+  return {
+    x: from.x + dx * scale,
+    y: from.y + dy * scale,
+  }
 }
 
 /**
@@ -453,239 +626,24 @@ export function topologyLayout(
   focusOnly = false,
   showIdle = true,
   /**
-   * The locks the run as a whole contends for.
-   *
-   * These are the locks that go on the inner ring, in the middle of the
-   * drawing, and the rest go out to the edge. The set is taken from the
-   * whole run rather than from the current tick, because a lock that
-   * moves between rings when the conflict reaches it would not stay in
-   * one place, and a viewer has to be able to follow it.
-   *
-   * When it is not given, the locks waited for on this tick are used,
-   * which is right for a single frame.
-   */
-  contendedResourceIds: string[] = [],
-  /**
    * How far to pull the drawing in from the sides.
    *
-   * One is the natural width. A smaller number narrows the rings
-   * horizontally while leaving the angles alone, which is how a tall,
+   * One is the natural width. A smaller number narrows the bands
+   * horizontally while leaving the ordering alone, which is how a tall,
    * narrow field — a phone — gets the whole topology on screen without
-   * the labels being shrunk to nothing. The arrangement and the order of
-   * the nodes are the same either way; only the shape of the field they
-   * sit in changes.
+   * the labels being shrunk to nothing.
    */
   fieldSquash = 1,
+  /**
+   * The resources each job held at some point in the run.
+   *
+   * These are the structural edges: the architecture of the cluster,
+   * drawn faintly, and visible from the first frame rather than only
+   * once the conflict has started.
+   */
+  structuralHolds: Record<string, string[]> = {},
 ): Topology {
   const inCycle = new Set(cycle)
-
-  /*
-   * The locks that belong in the middle of the drawing.
-   *
-   * The run-wide set is used when it is given, because it is what keeps
-   * the locks in one place from tick to tick. Without it, the locks waited
-   * for on this tick are used, which is right for a single frame.
-   */
-  const contendedSet = new Set(
-    contendedResourceIds.length > 0
-      ? contendedResourceIds
-      : snapshot.wait_edges.map((edge) => edge.resource_id),
-  )
-
-  const jobById = new Map(snapshot.jobs.map((job) => [job.job_id, job]))
-
-  /*
-   * The order is fixed for the whole run, so the angles are too. The cycle
-   * is not used to order the jobs: that would spread the loop apart on the
-   * tick it forms and move everything again on the tick it breaks.
-   */
-  const allJobIds = stableJobOrder(snapshot.jobs.map((job) => job.job_id))
-
-  /*
-   * The filters.
-   *
-   * "Only the conflict" drops the jobs that are not waiting on anything and
-   * not holding anything anybody wants. They are still on the field in the
-   * full view, because a job that finishes quietly is part of the story,
-   * but they are noise when the viewer is looking for the deadlock.
-   */
-  const blockedIds = new Set(
-    snapshot.jobs
-      .filter((job) => job.state === 'BLOCKED')
-      .map((job) => job.job_id),
-  )
-
-  const visibleJobIds = focusOnly
-    ? allJobIds.filter(
-        (jobId) => inCycle.has(jobId) || blockedIds.has(jobId),
-      )
-    : allJobIds
-
-  /*
-   * The angle each job sits at.
-   *
-   * The jobs are not spread evenly around the ring. The jobs taking part
-   * in the conflict go on the **upper arc**, and the jobs that are not go
-   * on the **lower arc**, so the picture has a shape: the conflict is
-   * together at the top where the eye goes first, and the quiet jobs sit
-   * below it like a base.
-   *
-   * Both arcs are filled in a stable order, and the order is decided by
-   * name rather than by state. That is what keeps a node in the same
-   * place from one tick to the next: a job that joins the conflict moves
-   * because its *role* changed, but the two jobs already on the arc do
-   * not shuffle round to make room for it.
-   */
-  const jobAngles = new Map<string, number>()
-  {
-    /*
-     * The jobs are split by whether they are stuck, not by whether they
-     * are in the cycle. A job that is blocked is part of the problem even
-     * when the cycle does not include it.
-     */
-    const stuckIds = allJobIds.filter(
-      (jobId) =>
-        inCycle.has(jobId) ||
-        snapshot.jobs.some(
-          (job) => job.job_id === jobId && job.state === 'BLOCKED',
-        ),
-    )
-    const quietIds = allJobIds.filter((jobId) => !stuckIds.includes(jobId))
-
-    /*
-     * The conflict arc spans the top of the ring.
-     *
-     * It is wide enough for three jobs and their labels without any of
-     * them touching, and it stops short of the sides so a quiet job can
-     * never land next to a conflicting one.
-     */
-    const CONFLICT_ARC = (176 * Math.PI) / 180
-    stuckIds.forEach((jobId, index) => {
-      jobAngles.set(
-        jobId,
-        stuckIds.length === 1
-          ? -Math.PI / 2
-          : -Math.PI / 2 -
-              CONFLICT_ARC / 2 +
-              (index / (stuckIds.length - 1)) * CONFLICT_ARC,
-      )
-    })
-
-    /*
-     * The quiet jobs take the bottom.
-     *
-     * The arc is narrower than the conflict's, so they stay low and read
-     * as the background of the picture rather than competing with the
-     * story. It is wide enough, though, to keep them clear of the quiet
-     * locks, which sit at the bottom centre between them.
-     */
-    const QUIET_ARC = (132 * Math.PI) / 180
-    quietIds.forEach((jobId, index) => {
-      jobAngles.set(
-        jobId,
-        quietIds.length === 1
-          ? Math.PI / 2
-          : Math.PI / 2 -
-              QUIET_ARC / 2 +
-              (index / (quietIds.length - 1)) * QUIET_ARC,
-      )
-    })
-  }
-
-  const jobs: TopologyNode[] = visibleJobIds.map((jobId) => {
-    const job = jobById.get(jobId)
-    const angle = jobAngles.get(jobId) ?? 0
-
-    if (!job) {
-      return {
-        id: jobId,
-        kind: 'job' as const,
-        name: jobId,
-        shortName: pillLabel(jobId),
-        position: { x: 0, y: 0 },
-        radius: QUIET_JOB_RADIUS,
-        tone: 'idle' as const,
-        inCycle: false,
-        emphasised: false,
-        labelSide: 'up' as const,
-      }
-    }
-
-    const isCyclic = inCycle.has(jobId)
-    const isBlocked = job.state === 'BLOCKED'
-    const isRunning = job.state === 'RUNNING'
-
-    /*
-     * The size is a function of how much the job is involved.
-     *
-     * The cycle is the biggest thing on the canvas, a blocked job is next,
-     * a running job is next, and an idle job is the smallest. The steps
-     * between them are wide enough to be seen as a difference.
-     */
-    const radius = isCyclic
-      ? CYCLE_JOB_RADIUS
-      : isBlocked
-        ? BLOCKED_JOB_RADIUS
-        : isRunning
-          ? RUNNING_JOB_RADIUS
-          : QUIET_JOB_RADIUS
-
-    return {
-      id: job.job_id,
-      kind: 'job' as const,
-      name: job.name,
-      shortName: pillLabel(job.name),
-      position: {
-        x: Math.cos(angle) * JOB_RING_RADIUS * fieldSquash,
-        y: Math.sin(angle) * JOB_RING_RADIUS * RING_SQUASH,
-      },
-      radius,
-      tone: isCyclic ? ('cycle' as const) : ('job' as const),
-      inCycle: isCyclic,
-      emphasised: isCyclic || isBlocked,
-      state: job.state,
-      activity: activityFor(snapshot, job.job_id),
-      labelSide: labelSideFor(
-        Math.cos(angle) * JOB_RING_RADIUS * fieldSquash,
-        Math.sin(angle) * JOB_RING_RADIUS * RING_SQUASH,
-        'job',
-      ),
-    }
-  })
-
-  /*
-   * The locks.
-   *
-   * The locks are placed on the inner ring in a stable order. The ones that
-   * are contested are the ones the viewer came to see, so they are spread
-   * over the upper arc of the inner ring, where the conflicts are, and the
-   * quiet ones sit on the lower arc.
-   */
-  const wantedResources: string[] = []
-  for (const edge of snapshot.wait_edges) {
-    if (!wantedResources.includes(edge.resource_id)) {
-      wantedResources.push(edge.resource_id)
-    }
-  }
-
-  const orderedResourceIds = [...resourceIds].filter(
-    (id) => showIdle || wantedResources.includes(id),
-  )
-
-  /*
-   * The full list of locks in the run.
-   *
-   * The order is the order the locks are defined in, which does not change
-   * during a run. The angle of a lock is decided by its place in this
-   * list, so a lock never moves around the ring: it changes size and
-   * colour when the conflict reaches it, but it stays exactly where it
-   * was drawn, which is what lets a viewer follow it through the run.
-   *
-   * The list that is actually drawn can change — filtering out the idle
-   * locks does that — but the slot a lock holds is decided here, so
-   * hiding a lock never moves the ones that remain.
-   */
-  const allResourceIds = [...resourceIds]
 
   /*
    * The owner of each lock.
@@ -726,96 +684,145 @@ export function topologyLayout(
     }
   }
 
+  const jobById = new Map(snapshot.jobs.map((job) => [job.job_id, job]))
+
   /*
-   * The angle and the radius each lock sits at.
-   *
-   * The locks are spread over two rings: the ones the viewer is looking
-   * at go on the upper arc of the inner ring, and the ones that are only
-   * context go on the lower arc of a tighter ring.
-   *
-   * Every lock's ring and angle come from its **slot in the run's own
-   * order of locks**. The slot never changes, so a lock never moves: it
-   * changes size and colour when the conflict reaches it, but it stays
-   * exactly where it was drawn, which is what lets a viewer follow it
-   * through the run.
+   * The order is fixed for the whole run, so the places are too. The cycle
+   * is not used to order the jobs: that would spread the loop apart on
+   * the tick it forms and move everything again on the tick it breaks.
    */
-  const resourceAngles = new Map<string, number>()
-  const resourceRadii = new Map<string, number>()
-  {
-    /*
-     * The two groups of locks.
-     *
-     * The locks the viewer came to look at are the ones the run fights
-     * over. They are spread across the top of the inner ring, where the
-     * requests between them and the jobs close into a loop.
-     *
-     * The locks nobody is waiting for go on the bottom of the outer ring,
-     * in the gap between the quiet jobs, where there is nothing else to
-     * collide with. Putting them anywhere else put them either in the
-     * middle of the deadlock or on top of a quiet job.
-     *
-     * The split is by **the set of locks the run contends for**, not by
-     * what happens to be contended on this tick. That is what keeps a
-     * lock in exactly the same place from one tick to the next: it
-     * changes size and colour when the conflict reaches it, but it does
-     * not move.
-     *
-     * Both groups keep the order the run defines the locks in, so the
-     * angle of a lock inside its group never depends on the size of the
-     * other group.
-     */
-    const upper = allResourceIds.filter((id) =>
-      contendedSet.has(id),
-    )
-    const lower = allResourceIds.filter((id) => !contendedSet.has(id))
+  const allJobIds = [...snapshot.jobs.map((job) => job.job_id)].sort((a, b) =>
+    a.localeCompare(b),
+  )
 
-    /*
-     * The upper arc.
-     *
-     * It is wide, because a label pill is wider than a lock is and two
-     * neighbouring locks whose pills meet would be unreadable.
-     */
-    const upperSlots = Math.max(upper.length, 1)
-    const UPPER_ARC = (150 * Math.PI) / 180
-    upper.forEach((id, index) => {
-      resourceRadii.set(id, RESOURCE_RING_RADIUS)
-      resourceAngles.set(
-        id,
-        upperSlots === 1
-          ? -Math.PI / 2
-          : -Math.PI / 2 -
-              UPPER_ARC / 2 +
-              (index / (upperSlots - 1)) * UPPER_ARC,
-      )
-    })
+  /*
+   * The filters.
+   *
+   * "Only the conflict" drops the jobs that are not waiting on anything and
+   * not holding anything anybody wants. They are still on the field in the
+   * full view, because a job that finishes quietly is part of the story,
+   * but they are noise when the viewer is looking for the deadlock.
+   */
+  const blockedIds = new Set(
+    snapshot.jobs
+      .filter((job) => job.state === 'BLOCKED')
+      .map((job) => job.job_id),
+  )
 
-    /*
-     * The lower arc.
-     *
-     * It is narrow, so the quiet locks gather in the gap at the bottom of
-     * the picture rather than spreading out towards the sides where they
-     * would reach the conflict. It stays narrow because a wider arc
-     * pushes them out towards the quiet jobs, which sit further out on
-     * the job ring.
-     */
-    const lowerSlots = Math.max(lower.length, 1)
-    const LOWER_ARC = (40 * Math.PI) / 180
-    lower.forEach((id, index) => {
-      resourceRadii.set(id, IDLE_RESOURCE_RING_RADIUS)
-      resourceAngles.set(
-        id,
-        lowerSlots === 1
-          ? Math.PI / 2
-          : Math.PI / 2 -
-              LOWER_ARC / 2 +
-              (index / (lowerSlots - 1)) * LOWER_ARC,
+  const visibleJobIds = focusOnly
+    ? allJobIds.filter(
+        (jobId) => inCycle.has(jobId) || blockedIds.has(jobId),
       )
-    })
+    : allJobIds
+
+  /*
+   * The locks, in a stable order.
+   *
+   * The order is the order the locks are defined in, which does not change
+   * during a run. The place of a lock inside its band is decided from
+   * this, so hiding a lock never moves the ones that remain.
+   *
+   * Every lock is **placed**, including the idle ones that are not drawn.
+   * The idle filter decides what is *drawn*, not what is *placed*, so a
+   * hidden lock keeps its slot and the ones around it do not slide along
+   * the band.
+   */
+  const orderedResourceIds = [...resourceIds]
+
+  const wantedResources: string[] = []
+  for (const edge of snapshot.wait_edges) {
+    if (!wantedResources.includes(edge.resource_id)) {
+      wantedResources.push(edge.resource_id)
+    }
   }
 
+  /*
+   * The bands.
+   *
+   * Each band holds the nodes of one tier. The nodes are ordered by a
+   * stable key, so the coordinates are deterministic: the same workload
+   * always draws the same way, whatever the tick is doing.
+   */
+  const bands: TopologyBand[] = TIER_ORDER.map((tier) => ({
+    tier,
+    label: TIER_LABELS[tier],
+    y: 0,
+    nodes: [],
+  }))
+
+  /*
+   * The jobs.
+   */
+  const jobs: TopologyNode[] = visibleJobIds.map((jobId) => {
+    const job = jobById.get(jobId)
+    const tier = jobTier(job?.role)
+    const shortName = pillLabel(job?.name ?? jobId)
+
+    if (!job) {
+      return {
+        id: jobId,
+        kind: 'job' as const,
+        name: jobId,
+        shortName,
+        position: { x: 0, y: 0 },
+        radius: QUIET_JOB_RADIUS,
+        tone: 'idle' as const,
+        inCycle: false,
+        emphasised: false,
+        tier,
+        icon: iconFor({ kind: 'job', tier }),
+        statusText: 'ready',
+        statusTone: 'ready' as const,
+        cardWidth: Math.max(pillWidth(shortName), MIN_CARD_WIDTH),
+        cardHeight: CARD_HEIGHT,
+        contentScale: 1,
+      }
+    }
+
+    const isCyclic = inCycle.has(jobId)
+    const isBlocked = job.state === 'BLOCKED'
+    const isRunning = job.state === 'RUNNING'
+
+    const radius = isCyclic
+      ? CYCLE_JOB_RADIUS
+      : isBlocked
+        ? BLOCKED_JOB_RADIUS
+        : isRunning
+          ? RUNNING_JOB_RADIUS
+          : QUIET_JOB_RADIUS
+
+    const status = statusFor({
+      kind: 'job',
+      state: job.state,
+      inCycle: isCyclic,
+    })
+
+    return {
+      id: job.job_id,
+      kind: 'job' as const,
+      name: job.name,
+      shortName,
+      position: { x: 0, y: 0 },
+      radius,
+      tone: isCyclic ? ('cycle' as const) : ('job' as const),
+      inCycle: isCyclic,
+      emphasised: isCyclic || isBlocked,
+      state: job.state,
+      activity: activityFor(snapshot, job.job_id),
+      tier,
+      icon: iconFor({ kind: 'job', tier }),
+      statusText: status.statusText,
+      statusTone: status.statusTone,
+      cardWidth: Math.max(pillWidth(shortName), MIN_CARD_WIDTH),
+      cardHeight: CARD_HEIGHT,
+      contentScale: 1,
+    }
+  })
+
+  /*
+   * The locks.
+   */
   const resources: TopologyNode[] = orderedResourceIds.map((resourceId) => {
-    const angle = resourceAngles.get(resourceId) ?? 0
-    const radius = resourceRadii.get(resourceId) ?? RESOURCE_RING_RADIUS
     const owner = resourceById.get(resourceId)?.owner ?? null
     const isContested = wantedResources.includes(resourceId)
     const isCyclic =
@@ -828,16 +835,22 @@ export function topologyLayout(
       )
 
     const displayName = resourceNames[resourceId] ?? resourceId
+    const shortName = pillLabel(displayName)
+    const tier = resourceTier(resourceKinds[resourceId])
+
+    const status = statusFor({
+      kind: 'resource',
+      inCycle: isCyclic,
+      contendedBy: isContested ? 'someone' : undefined,
+      heldBy: owner ?? undefined,
+    })
 
     return {
       id: resourceId,
       kind: 'resource' as const,
       name: displayName,
-      shortName: pillLabel(displayName),
-      position: {
-        x: Math.cos(angle) * radius * fieldSquash,
-        y: Math.sin(angle) * radius * RING_SQUASH,
-      },
+      shortName,
+      position: { x: 0, y: 0 },
       radius: isCyclic
         ? CYCLE_LOCK_RADIUS
         : isContested
@@ -857,18 +870,180 @@ export function topologyLayout(
       heldBy: owner ?? undefined,
       resourceKind: resourceKinds[resourceId],
       activity: lockActivity(snapshot, resourceId, owner),
-      labelSide: labelSideFor(
-        Math.cos(angle) * radius * fieldSquash,
-        Math.sin(angle) * radius * RING_SQUASH,
-        'resource',
-        radius > RESOURCE_RING_RADIUS,
-      ),
+      tier,
+      icon: iconFor({ kind: 'resource', tier }),
+      statusText: status.statusText,
+      statusTone: status.statusTone,
+      cardWidth: Math.max(pillWidth(shortName), MIN_CARD_WIDTH),
+      cardHeight: CARD_HEIGHT,
+      contentScale: 1,
     }
   })
 
+  /*
+   * The locks that are drawn.
+   *
+   * A lock is **idle** when nobody holds it and nobody is waiting for it.
+   * The idle filter decides what is *drawn*, not what is *placed*: an idle
+   * lock that is hidden keeps its slot in the band, so the locks around it
+   * do not slide along when the filter changes.
+   */
+  const drawnResources = resources.filter((resource) => {
+    if (showIdle) return true
+    return Boolean(resource.heldBy) || Boolean(resource.contendedBy)
+  })
+
+  /*
+   * The nodes are placed in their bands.
+   *
+   * The nodes of a band are spread along it, in their stable order, and
+   * the band is centred on the middle of the drawing.
+   *
+   * The band is built from **every** node of the tier, including the ones
+   * that are filtered out of the drawing. A filtered node keeps its slot,
+   * it simply is not drawn, so the nodes that remain do not slide along
+   * the band when a filter changes. That is what lets a lock keep its
+   * place when the idle ones are hidden.
+   */
+  const bandMembers = new Map<TopologyTier, TopologyNode[]>()
+  for (const tier of TIER_ORDER) bandMembers.set(tier, [])
+
+  /*
+   * Every node of the tier, before any filter is applied.
+   */
+  const allBandMembers = new Map<TopologyTier, TopologyNode[]>()
+  for (const tier of TIER_ORDER) allBandMembers.set(tier, [])
+
+  for (const node of drawnResources) {
+    bandMembers.get(node.tier)?.push(node)
+  }
+  for (const node of resources) {
+    allBandMembers.get(node.tier)?.push(node)
+  }
+  for (const node of jobs) {
+    bandMembers.get(node.tier)?.push(node)
+    allBandMembers.get(node.tier)?.push(node)
+  }
+
+  /*
+   * Within a band, the nodes are ordered by their identity.
+   *
+   * The order has to be the same on every tick, whatever the conflict is
+   * doing. Putting the contended locks first would move them to the
+   * front of their band the moment the conflict reached them, and a
+   * viewer has to be able to follow the same lock through the run.
+   *
+   * The slot of a node is its place in this order, so a node that is
+   * hidden takes its slot with it and the ones that remain keep theirs.
+   */
+  for (const tier of TIER_ORDER) {
+    const members = bandMembers.get(tier) ?? []
+    bandMembers.set(tier, [...members].sort((a, b) => a.id.localeCompare(b.id)))
+    const all = allBandMembers.get(tier) ?? []
+    allBandMembers.set(tier, [...all].sort((a, b) => a.id.localeCompare(b.id)))
+  }
+
+  /*
+   * The bands are placed, top to bottom.
+   *
+   * The vertical centres are fixed, so a node keeps its place from tick to
+   * tick. The horizontal centres are worked out from the widths of the
+   * cards in the band, so a band of long names is wider than a band of
+   * short ones and the cards never overlap.
+   *
+   * Every node is placed in a **slot** rather than packed end to end. A
+   * slot is a fixed distance along the band, so a node's place is decided
+   * by its identity and not by how many nodes happen to be beside it.
+   * That is what lets a lock keep its place when the idle ones are
+   * hidden: the lock that was fourth in its band is still in the fourth
+   * slot, with the empty ones beside it.
+   */
+  const bandCount = TIER_ORDER.length
+  for (const [index, tier] of TIER_ORDER.entries()) {
+    const band = bands[index]
+    if (!band) continue
+
+    /*
+     * The vertical centre.
+     *
+     * The drawing is centred on zero, so the middle band sits on the
+     * centre line and the bands above and below it are one spacing away.
+     */
+    const y = (index - (bandCount - 1) / 2) * BAND_SPACING
+    band.y = y
+
+    const members = bandMembers.get(tier) ?? []
+    const allMembers = allBandMembers.get(tier) ?? []
+    band.nodes = members
+
+    if (allMembers.length === 0) continue
+
+    /*
+     * The slots of the band.
+     *
+     * The slots are as wide as the widest card in the band plus the gap
+     * between two cards, so no two cards ever touch however many of them
+     * there are.
+     */
+    const slotWidth =
+      Math.max(...allMembers.map((node) => node.cardWidth)) + CARD_GAP
+
+    /*
+     * The slots are centred on the middle of the band.
+     */
+    const first = -((allMembers.length - 1) * slotWidth) / 2
+
+    for (const node of members) {
+      /*
+       * The slot is the node's place in the full order, so a node that
+       * is filtered out leaves a gap rather than closing it up.
+       */
+      const slot = allMembers.findIndex((member) => member.id === node.id)
+      node.position = {
+        x: first + slot * slotWidth + node.cardWidth / 2,
+        y,
+      }
+    }
+  }
+
+  /*
+   * The squashed drawing.
+   *
+   * The narrow field pulls the bands in from the sides without changing
+   * the order of the nodes inside them.
+   *
+   * The cards shrink with the positions. If only the positions moved,
+   * the cards would be pushed together until they overlapped, which is
+   * the one thing the narrow field is meant to prevent.
+   */
+  /*
+   * Every node is squashed, the hidden ones included. A hidden lock that
+   * keeps its unsquashed width would change the width of its slot, and the
+   * locks around it would slide when the filter came off.
+   */
+  for (const node of [...jobs, ...resources]) {
+    node.position = {
+      x: node.position.x * fieldSquash,
+      y: node.position.y * RING_SQUASH,
+    }
+    node.cardWidth = Math.round(node.cardWidth * fieldSquash)
+    /*
+     * The contents shrink with the card.
+     *
+     * A font size does not shrink on its own, so without this the name of
+     * a card in a narrow field would be wider than the card and would run
+     * over its neighbours. The contents are scaled instead, so the card
+     * always reads as one unit.
+     */
+    node.contentScale = fieldSquash
+  }
+  for (const band of bands) {
+    band.y = band.y * RING_SQUASH
+  }
+
   const nodeById = new Map<string, TopologyNode>([
     ...jobs.map((job) => [job.id, job] as const),
-    ...resources.map((resource) => [resource.id, resource] as const),
+    ...drawnResources.map((resource) => [resource.id, resource] as const),
   ])
 
   const edges: TopologyEdge[] = []
@@ -892,8 +1067,10 @@ export function topologyLayout(
       id: `request-${edge.requester}-${edge.resource_id}`,
       from: from.position,
       to: to.position,
-      fromRadius: from.radius,
-      toRadius: to.radius,
+      fromWidth: from.cardWidth,
+      fromHeight: from.cardHeight,
+      toWidth: to.cardWidth,
+      toHeight: to.cardHeight,
       jobId: edge.requester,
       resourceId: edge.resource_id,
       relation: 'request',
@@ -916,16 +1093,16 @@ export function topologyLayout(
     const holder = nodeById.get(resource.heldBy)
     if (!holder) continue
 
-    const cyclic =
-      resource.inCycle &&
-      inCycle.has(resource.heldBy)
+    const cyclic = resource.inCycle && inCycle.has(resource.heldBy)
 
     edges.push({
       id: `ownership-${resource.id}-${resource.heldBy}`,
       from: resource.position,
       to: holder.position,
-      fromRadius: resource.radius,
-      toRadius: holder.radius,
+      fromWidth: resource.cardWidth,
+      fromHeight: resource.cardHeight,
+      toWidth: holder.cardWidth,
+      toHeight: holder.cardHeight,
       jobId: resource.heldBy,
       resourceId: resource.id,
       relation: 'ownership',
@@ -936,27 +1113,82 @@ export function topologyLayout(
   }
 
   /*
+   * The structural edges: a job → a lock it has held during the run.
+   *
+   * These are the architecture. They are drawn faintly and they are there
+   * from the first frame, so the viewer can see how the cluster is wired
+   * before any of it is contended.
+   */
+  for (const [jobId, held] of Object.entries(structuralHolds)) {
+    const from = nodeById.get(jobId)
+    if (!from) continue
+    for (const resourceId of held) {
+      const to = nodeById.get(resourceId)
+      if (!to) continue
+      /*
+       * A live edge between the same two nodes is drawn on its own, so
+       * the structural one is not repeated here.
+       *
+       * The two are compared as a pair rather than by direction, because
+       * the ownership edge runs from the lock to the job and the
+       * structural one runs from the job to the lock. They are the same
+       * relationship drawn both ways.
+       */
+      if (
+        edges.some(
+          (edge) =>
+            edge.relation !== 'structure' &&
+            edge.jobId === jobId &&
+            edge.resourceId === resourceId,
+        )
+      ) {
+        continue
+      }
+      edges.push({
+        id: `structure-${jobId}-${resourceId}`,
+        from: from.position,
+        to: to.position,
+        fromWidth: from.cardWidth,
+        fromHeight: from.cardHeight,
+        toWidth: to.cardWidth,
+        toHeight: to.cardHeight,
+        jobId,
+        resourceId,
+        relation: 'structure',
+        cyclic: false,
+        emphasised: false,
+      })
+    }
+  }
+
+  /*
    * The bounds.
    *
-   * The bounds have to cover the circles and the label pills above them.
-   * The pill is wider than the circle and floats away from the centre, so
-   * it is what decides how much room the drawing needs on each side.
+   * The bounds have to cover the cards, and the band labels sit to the
+   * left of the leftmost card, so they are inside the bounds too.
    */
   let minX = Infinity
   let minY = Infinity
   let maxX = -Infinity
   let maxY = -Infinity
 
-  for (const node of [...jobs, ...resources]) {
-    const halfPill = pillWidth(node.shortName) / 2
-    const pillOffset = node.radius + 10
-    const pillY =
-      node.position.y + (node.labelSide === 'down' ? pillOffset : -pillOffset)
+  for (const node of [...jobs, ...drawnResources]) {
+    minX = Math.min(minX, node.position.x - node.cardWidth / 2)
+    maxX = Math.max(maxX, node.position.x + node.cardWidth / 2)
+    minY = Math.min(minY, node.position.y - node.cardHeight / 2)
+    maxY = Math.max(maxY, node.position.y + node.cardHeight / 2)
+  }
 
-    minX = Math.min(minX, node.position.x - halfPill, node.position.x - node.radius)
-    maxX = Math.max(maxX, node.position.x + halfPill, node.position.x + node.radius)
-    minY = Math.min(minY, node.position.y - node.radius, pillY - 15)
-    maxY = Math.max(maxY, node.position.y + node.radius, pillY + 15)
+  /*
+   * The band labels.
+   *
+   * They hang off the left edge of the drawing, so they take room to the
+   * left of the leftmost card.
+   */
+  const labelGutter = 74
+  for (const band of bands) {
+    if (band.nodes.length === 0) continue
+    minX = Math.min(minX, -BAND_HALF_WIDTH * fieldSquash - labelGutter)
   }
 
   if (!Number.isFinite(minX)) {
@@ -968,10 +1200,11 @@ export function topologyLayout(
 
   return {
     jobs,
-    resources,
+    resources: drawnResources,
     edges,
-    jobRadius: JOB_RING_RADIUS * fieldSquash,
-    resourceRadius: RESOURCE_RING_RADIUS * fieldSquash,
+    tiers: bands,
+    jobRadius: BAND_HALF_WIDTH * fieldSquash,
+    resourceRadius: BAND_HALF_WIDTH * fieldSquash,
     fieldSquash,
     centre: { x: 0, y: 0 },
     bounds: {

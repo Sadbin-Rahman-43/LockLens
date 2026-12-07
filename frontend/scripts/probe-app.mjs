@@ -148,8 +148,8 @@ try {
         return {
           ticks: seen,
           startedAtOne: seen[0] === 'T01',
-          phase: document.querySelector('.status-banner-chip')?.textContent ?? null,
-          headline: document.querySelector('.status-banner-headline')?.textContent ?? null,
+          phase: document.querySelector('.state-summary-tick')?.textContent ?? null,
+          headline: document.querySelector('.inspector-status-line')?.textContent ?? null,
         };
       })()
     `),

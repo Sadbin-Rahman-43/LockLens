@@ -1,24 +1,30 @@
 /**
  * LockLens — the deadlock investigation workbench.
  *
- * The screen is one fixed frame. Nothing scrolls the page: the map fills
- * the middle, the controls sit down the left, the evidence sits down the
- * right, and the transport sits in a dock along the bottom.
+ * The screen is one fixed frame with three panes:
  *
- * The layout, in one grid:
+ *   header   — identity, the view switch, the workload, the policy, the
+ *              filters, the run action and the outcome pill
+ *   canvas   — the map field and the legend under it. Nothing floats over
+ *              it except the zoom pill in its corner
+ *   inspector— the docked sidebar: the event stream, the node inspector,
+ *              the incident and the comparison
+ *   dock     — the transport and the timeline, spanning the full width
  *
- *   header   — identity, the view switch, the workload, the run action
- *   left     — the policy and the display switches
- *   map      — the status banner, the field, and the legend under it
- *   right    — what is happening, the selected node, and the tabbed panels
- *   dock     — the transport, and the event timeline when it is opened
+ * The rule the whole thing is built around: the viewer should never have to
+ * scroll to find out what is going on, and nothing should ever cover the
+ * map. The event history used to float over the canvas; it is now the first
+ * tab of the docked sidebar, so it can never hide a node.
  *
- * The rule the whole thing is built around: the viewer should never have
- * to scroll to find out what is going on. The map is the subject and the
- * chrome around it is quiet, so the status banner says what the current
- * tick means in words, the nodes carry their state on the card, and the
- * legend explains the drawing. The map itself is only ever one screen
- * away.
+ * ## One tick total
+ *
+ * The engine's `run.ticks` counter and the number of recorded frames
+ * disagree by one: the engine increments its tick and records a snapshot
+ * per instruction, and the finalisation leaves the counter one ahead of the
+ * last frame. So the number the viewer sees comes from
+ * `run.snapshots.length` — the frames that actually exist — and every
+ * readout in the interface uses it. The counter reads `T03 / 20`, not
+ * `T03 / 21`.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -34,16 +40,15 @@ import {
   countCycleEdges,
   findCycleFrame,
   parseCycle,
-  parseCycleResources,
 } from './layout'
 import { narrate } from './narrate'
-import { tellTickStory } from './tickstory'
 import {
   deriveRunPhase,
-  phaseBadgeClass,
   phaseLabel,
+  phaseTone,
   type RunPhase,
 } from './runphase'
+import { formatTick } from './tickformat'
 import type {
   Comparison,
   Incident,
@@ -54,15 +59,15 @@ import type {
   VersionDetail,
   VersionSummary,
 } from './types'
-import { policyShortName } from './format'
+import { POLICY_HINTS, policyShortName } from './format'
 import { ServiceMap } from './components/ServiceMap'
-import { MapFilterRail } from './components/MapFilterRail'
 import { WaitForGraph } from './components/WaitForGraph'
 import { Transport } from './components/Transport'
-import { EventOverlay } from './components/EventOverlay'
-import { StatusBanner } from './components/StatusBanner'
-import { InspectorRail } from './components/InspectorRail'
 import { Legend } from './components/Legend'
+import {
+  InspectorSidebar,
+  type InspectorTab,
+} from './components/InspectorSidebar'
 
 const POLICIES: Policy[] = [
   'unrestricted',
@@ -82,27 +87,24 @@ const INITIAL_PLAYBACK: PlaybackState = {
 }
 
 /**
- * The narrowest the map is allowed to get.
+ * The width of the inspector sidebar.
  *
- * Below this the cards stop being readable at a comfortable zoom, so the
- * rail is closed rather than the map being squeezed.
- *
- * At 1280px the map gets 1280 - 288 - 320 = 672px with both rails open, so
- * an ordinary laptop keeps both panels rather than losing the inspector.
+ * It is resizable, and this is the range it is resized within. A narrower
+ * sidebar cannot hold the four counters without them wrapping, and a wider
+ * one takes room from the map, which is the subject.
  */
-const MAP_MIN_WIDTH = 640
+const INSPECTOR_MIN = 340
+const INSPECTOR_MAX = 380
+const INSPECTOR_DEFAULT = 360
 
 /**
- * The width of each rail when it is open.
+ * The narrowest the canvas is allowed to get.
  *
- * These are the widths the grid gives the rails, so they are what decides
- * how much room is left for the map. They are wider than they used to be
- * because the type inside them is larger and the text is shorter: a rail
- * that holds less can afford to be narrow, and a rail that holds big
- * words needs room for them.
+ * Below this the cards stop being readable at a comfortable zoom, so the
+ * inspector is closed rather than the map being squeezed. The canvas is
+ * the subject of the screen, and it wins.
  */
-const RAIL_LEFT = 288
-const RAIL_RIGHT = 344
+const CANVAS_MIN_WIDTH = 420
 
 export default function App() {
   const [versions, setVersions] = useState<VersionSummary[]>([])
@@ -143,29 +145,31 @@ export default function App() {
    * The nodes the viewer has picked out of the event list.
    *
    * The map marks them so a line of the event list can be traced to the
-   * graph it happened in. The list is cleared when the overlay closes.
+   * graph it happened in.
    */
   const [highlightedNodes, setHighlightedNodes] = useState<string[]>([])
 
   /*
-   * The rails.
+   * The inspector.
    *
-   * They start closed on a narrow screen so the map is never squeezed, and
-   * the viewer can open either one. A rail the viewer has opened stays
-   * open until they close it, so the automatic rule never fights the
-   * person using it.
+   * The sidebar is docked and it has four tabs. The tab is part of the
+   * shell rather than of the sidebar, because clicking a node on the map
+   * has to be able to open the Node tab — the sidebar cannot know that
+   * the map was clicked.
    */
-  const [leftCollapsed, setLeftCollapsed] = useState(false)
-  const [rightCollapsed, setRightCollapsed] = useState(false)
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>('events')
+  const [inspectorOpen, setInspectorOpen] = useState(true)
+  const [eventScope, setEventScope] = useState<'tick' | 'run'>('tick')
+  const [filtersOpen, setFiltersOpen] = useState(false)
+
   /*
-   * Whether the viewer has taken charge of a rail.
+   * The width of the inspector.
    *
-   * The choice is remembered per rail, not once for both. Closing the
-   * right rail by hand says nothing about the left one, so the automatic
-   * rule keeps running for the rail the viewer has not touched.
+   * It is a number rather than a class because it is dragged. The handle
+   * writes to it, and it is applied to the shell as a custom property so
+   * the grid can use it.
    */
-  const [leftManual, setLeftManual] = useState(false)
-  const [rightManual, setRightManual] = useState(false)
+  const [inspectorWidth, setInspectorWidth] = useState(INSPECTOR_DEFAULT)
 
   const playbackRef = useRef<Playback | null>(null)
   const shellRef = useRef<HTMLDivElement | null>(null)
@@ -207,6 +211,15 @@ export default function App() {
    */
   const incident: Incident | null = evidence?.incidents?.[0] ?? null
   const actions: RecoveryAction[] = evidence?.recovery_actions ?? []
+
+  /*
+   * The number of frames the run actually recorded.
+   *
+   * This is the single source of truth for the tick total. The engine's own
+   * counter is one ahead of it on a frozen run, and the viewer is shown
+   * the frames that exist.
+   */
+  const totalTicks = run?.snapshots.length ?? 0
 
   useEffect(() => {
     playbackRef.current?.dispose()
@@ -294,9 +307,9 @@ export default function App() {
      * The park never moves the viewer backwards.
      *
      * The story frame is often a tick or two before the end of the
-     * stream, so parking there after the run has played out would pull
-     * the viewer off the last frame they had just watched. That reads as
-     * the transport refusing to move.
+     * stream, so parking there after the run has played out would pull the
+     * viewer off the last frame they had just watched. That reads as the
+     * transport refusing to move.
      */
     if (focusTick < state.tick) return
     parkedOnStory.current = true
@@ -310,80 +323,45 @@ export default function App() {
     playback.playedFromStart,
   ])
 
-  /**
-   * Keep the map wide enough to read.
+  /*
+   * Keep the canvas wide enough to read.
    *
-   * The map is the subject, so it is not allowed to be squeezed into a
-   * column. When the window cannot give it the room it needs, the right
-   * rail closes first — it is the secondary panel — and the left rail
-   * follows at the same threshold.
+   * The canvas is the subject, so it is not allowed to be squeezed into a
+   * column. When the window cannot give it the room it needs, the
+   * inspector closes — it is the secondary panel.
    *
-   * The rule is per rail. Once the viewer has taken charge of one, the
-   * automatic rule leaves that rail alone and keeps managing the other.
+   * A viewer who has opened the inspector by hand keeps it: the automatic
+   * rule never fights the person using the workbench.
    */
+  const [inspectorManual, setInspectorManual] = useState(false)
+
   useEffect(() => {
     const shell = shellRef.current
     if (!shell) return
+    if (inspectorManual) return
 
     const applyWidth = () => {
       const width = shell.clientWidth
-      /*
-       * The two rails are open at the same time in the normal case, so the
-       * space left for the map is the window minus both of them.
-       *
-       * The map is never allowed to fall below the width its cards need,
-       * so the rule is expressed in terms of what is left over for it.
-       */
-      const bothOpen = width - RAIL_LEFT - RAIL_RIGHT
-
-      /*
-       * Both rails close at the same threshold.
-       *
-       * The right rail is the secondary panel, so it is the first thing to
-       * go, but the left rail follows immediately after: it holds only the
-       * policy and the legend, and the map matters more than either.
-       *
-       * Closing both at once means the screen has one arrangement below
-       * the threshold and another above it, rather than three. At 1280px
-       * the map is 712px, comfortably over the minimum, so an ordinary
-       * laptop keeps both panels.
-       */
-      if (!rightManual) {
-        setRightCollapsed(bothOpen < MAP_MIN_WIDTH)
-      }
-      if (!leftManual) {
-        setLeftCollapsed(bothOpen < MAP_MIN_WIDTH)
-      }
+      setInspectorOpen(width - inspectorWidth >= CANVAS_MIN_WIDTH)
     }
 
     applyWidth()
     const observer = new ResizeObserver(applyWidth)
     observer.observe(shell)
     return () => observer.disconnect()
-  }, [leftManual, rightManual])
+  }, [inspectorManual, inspectorWidth])
 
   /*
-   * The initial rail state, from the width of the window.
+   * The initial inspector state, from the width of the window.
    *
    * This runs once, before the viewer has touched anything, so the screen
    * opens in a sensible arrangement rather than one the viewer has to fix.
-   * It uses the same threshold as the resize rule, so the screen does not
-   * start in a different arrangement from the one it settles into.
    */
   useEffect(() => {
     const width = window.innerWidth
-    const bothOpen = width - RAIL_LEFT - RAIL_RIGHT
-    setRightCollapsed(bothOpen < MAP_MIN_WIDTH)
-    // The left rail closes at the same threshold as the right one, so the
-    // two rails always move together and the map is never given more room
-    // than it needs.
-    setLeftCollapsed(bothOpen < MAP_MIN_WIDTH)
+    setInspectorOpen(width - INSPECTOR_DEFAULT >= CANVAS_MIN_WIDTH)
   }, [])
 
-  const jobIds = useMemo(
-    () => (detail?.jobs ?? []).map((job) => job.id),
-    [detail],
-  )
   const resourceIds = useMemo(
     () => (detail?.resources ?? []).map((resource) => resource.id),
     [detail],
@@ -394,7 +372,7 @@ export default function App() {
     return map
   }, [detail])
 
-  // Resource kind drives the glyph shown on the resource card.
+  // Resource kind drives the tier a lock is drawn in.
   const resourceKinds = useMemo(() => {
     const map: Record<string, string> = {}
     for (const resource of detail?.resources ?? []) map[resource.id] = resource.kind
@@ -434,43 +412,32 @@ export default function App() {
   }, [snapshot, cycle])
 
   /*
-   * The locks the run as a whole contends for.
+   * The locks each job held at some point in the run.
    *
-   * The map draws the locks the run fights over in the middle of the
-   * picture and the rest out at the edge. Which locks those are is
-   * decided here, from the whole run, because a lock that moved between
-   * the two every time the conflict reached it would never stay in one
-   * place — and a viewer has to be able to follow the same lock through
-   * the run.
-   *
-   * Where the run recorded an incident, the locks it names are the ones
-   * the deadlock was over, and those are the ones that belong in the
-   * middle. A lock that was waited on once, in passing, is not one of
-   * them: it belongs at the edge with the rest of the context.
+   * These are the structural edges — the architecture of the cluster — and
+   * they are drawn faintly so the wiring is visible from the first frame,
+   * before any lock is contested.
    */
-  const contendedResourceIds = useMemo(() => {
-    if (incident?.cycle_resources) {
-      // The engine stores these as a JSON string, so they are parsed the
-      // same way the cycle is. Splitting on commas would leave the quotes
-      // attached to every id and none of them would match a lock.
-      const named = parseCycleResources(incident.cycle_resources)
-      if (named.length > 0) return named
-    }
-
-    const ids: string[] = []
+  const structuralHolds = useMemo(() => {
+    const holds: Record<string, string[]> = {}
     for (const item of run?.snapshots ?? []) {
-      for (const edge of item.wait_edges) {
-        if (!ids.includes(edge.resource_id)) ids.push(edge.resource_id)
+      for (const job of item.jobs) {
+        for (const resourceId of job.holding) {
+          const list = holds[job.job_id] ?? []
+          if (!list.includes(resourceId)) list.push(resourceId)
+          holds[job.job_id] = list
+        }
       }
     }
-    return ids
-  }, [run, incident])
+    return holds
+  }, [run])
 
   /*
    * The phase of the run.
    *
-   * One derivation, read by the badge, the banner and the inspector, so
-   * the three can never tell the viewer three different stories.
+   * One derivation, read by the outcome pill, the status line and the
+   * inspector, so the three can never tell the viewer three different
+   * stories.
    */
   const phase: RunPhase = useMemo(
     () => deriveRunPhase({ run, incident, actions }),
@@ -498,9 +465,9 @@ export default function App() {
   /*
    * The narration for the current tick.
    *
-   * It is derived here rather than inside the map, because the status
-   * banner and the inspector both need it and they must never disagree
-   * about what the tick means.
+   * It is derived here rather than inside the map, because the status line
+   * and the inspector both need it and they must never disagree about what
+   * the tick means.
    */
   const narration = useMemo(
     () =>
@@ -511,17 +478,42 @@ export default function App() {
   )
 
   /*
-   * The account of what happened on this tick.
+   * The run outcome.
    *
-   * The narration says what the cluster's state IS; this says what
-   * HAPPENED on the tick being looked at. The two are different questions,
-   * and a viewer scrubbing the timeline needs the second one answered.
+   * A single pill that names the outcome and the tick it happened on, so a
+   * bare "DEADLOCK" badge is never sitting next to a tick counter with
+   * nothing to say which tick it referred to.
+   *
+   * It is a button: clicking it seeks to the detection tick and opens the
+   * Incident tab, which is where the breakdown of the cycle lives.
    */
-  const tickStory = useMemo(
-    () =>
-      snapshot ? tellTickStory(snapshot, jobNames, resourceNames) : null,
-    [snapshot, jobNames, resourceNames],
-  )
+  const outcome = useMemo(() => {
+    if (!run) return null
+
+    const label = phaseLabel(phase).toUpperCase()
+    const tone = phaseTone(phase)
+
+    if (phase.kind === 'deadlocked' || phase.kind === 'recovering') {
+      const at =
+        phase.detectedTick > 0 ? ` @ ${formatTick(phase.detectedTick)}` : ''
+      return {
+        text: `Run Outcome: ${label}${at}`,
+        tone,
+        tick: phase.detectedTick || null,
+      }
+    }
+    if (phase.kind === 'recovered') {
+      const at =
+        phase.detectedTick > 0 ? ` @ ${formatTick(phase.detectedTick)}` : ''
+      return {
+        text: `Run Outcome: ${label}${at}`,
+        tone,
+        tick: phase.detectedTick || null,
+      }
+    }
+
+    return { text: `Run Outcome: ${label}`, tone, tick: null }
+  }, [run, phase])
 
   const handleRun = useCallback(async () => {
     if (!versionId) return
@@ -577,56 +569,96 @@ export default function App() {
   )
 
   /*
-   * Selecting a node opens the inspector.
+   * Selecting a node opens the Node tab of the inspector.
    *
    * The panel the viewer just asked for should appear, so a selection
-   * brings the right rail back even when it had been closed.
-   *
-   * Opening it must not squeeze the map below the width it needs, though.
-   * When the window is too narrow for both rails and a readable map, the
-   * left rail gives way instead: the map is the subject, and the left
-   * rail holds only the policy and the legend.
+   * brings the inspector back even when it had been closed, and switches
+   * the sidebar to the tab that answers the question they asked by
+   * clicking.
    */
   const handleSelect = useCallback((nodeId: string | null) => {
     setSelectedNode(nodeId)
     if (!nodeId) return
-
-    const shell = shellRef.current
-    const width = shell?.clientWidth ?? window.innerWidth
-    const mapWithBoth = width - RAIL_LEFT - RAIL_RIGHT
-    const mapWithRight = width - RAIL_RIGHT
-
-    if (mapWithBoth >= MAP_MIN_WIDTH) {
-      setRightCollapsed(false)
-      return
-    }
-
-    // The map cannot have both rails, so the left one steps aside.
-    setLeftCollapsed(true)
-    if (mapWithRight >= MAP_MIN_WIDTH) setRightCollapsed(false)
+    setInspectorTab('node')
+    setInspectorOpen(true)
+    setInspectorManual(true)
   }, [])
 
   /*
-   * Opening or closing a rail by hand takes that rail out of the
-   * automatic rule's hands, so the window being resized never undoes the
-   * choice. The other rail keeps its own rule.
+   * The outcome pill.
+   *
+   * Clicking it seeks to the tick the deadlock was detected on and opens
+   * the Incident tab, so the viewer lands on the breakdown that explains
+   * it rather than having to find it.
    */
-  const toggleLeft = useCallback(() => {
-    setLeftManual(true)
-    setLeftCollapsed((value) => !value)
+  const goToOutcome = useCallback(() => {
+    if (!outcome?.tick) return
+    seek(outcome.tick)
+    setInspectorTab('incident')
+    setInspectorOpen(true)
+    setInspectorManual(true)
+  }, [outcome, seek])
+
+  /*
+   * The inspector toggle.
+   *
+   * A viewer who opens or closes the inspector by hand takes it out of the
+   * automatic rule's hands, so the window being resized never undoes the
+   * choice.
+   */
+  const toggleInspector = useCallback(() => {
+    setInspectorManual(true)
+    setInspectorOpen((value) => !value)
   }, [])
 
-  const toggleRight = useCallback(() => {
-    setRightManual(true)
-    setRightCollapsed((value) => !value)
-  }, [])
+  /*
+   * The resize handle.
+   *
+   * The width is written to a custom property on the shell, so the grid
+   * uses the same number the handle is showing. The pointer capture keeps
+   * the drag alive when the pointer leaves the handle.
+   */
+  const startResize = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
+    event.preventDefault()
+    const shell = shellRef.current
+    if (!shell) return
+
+    const startX = event.clientX
+    const startWidth = inspectorWidth
+    const target = event.currentTarget
+    target.setPointerCapture(event.pointerId)
+
+    const onMove = (move: PointerEvent) => {
+      // The inspector is on the right, so dragging left makes it wider.
+      const next = startWidth - (move.clientX - startX)
+      setInspectorWidth(
+        Math.min(INSPECTOR_MAX, Math.max(INSPECTOR_MIN, Math.round(next))),
+      )
+    }
+    const onUp = () => {
+      target.releasePointerCapture(event.pointerId)
+      target.removeEventListener('pointermove', onMove)
+      target.removeEventListener('pointerup', onUp)
+    }
+    target.addEventListener('pointermove', onMove)
+    target.addEventListener('pointerup', onUp)
+  }, [inspectorWidth])
+
+  /*
+   * The selected node's part of the deadlock cycle.
+   */
+  const selectedInCycle = Boolean(
+    selectedNode && incident?.cycle.includes(selectedNode),
+  )
 
   return (
     <div
       className="console"
       ref={shellRef}
-      data-left={leftCollapsed ? 'collapsed' : 'open'}
-      data-right={rightCollapsed ? 'collapsed' : 'open'}
+      data-inspector={inspectorOpen ? 'open' : 'closed'}
+      style={{
+        ['--inspector-w' as string]: `${inspectorOpen ? inspectorWidth : 0}px`,
+      }}
     >
       {/* ---------------------------------------------------------- */}
       {/* The header                                                  */}
@@ -684,6 +716,70 @@ export default function App() {
             </select>
           </label>
 
+          {/*
+           * The policy.
+           *
+           * It was a radio list down the left rail. The rail is gone — it
+           * was taking a third of the width for two controls — so the
+           * policy is a dropdown here. It keeps the `data-policy`
+           * attribute so the audits can still find it.
+           */}
+          <label className="field field-inline">
+            <span className="field-label">Policy</span>
+            <select
+              className="select"
+              value={policy}
+              onChange={(event) => setPolicy(event.target.value as Policy)}
+              disabled={busy}
+              aria-label="Lock policy"
+              data-policy={policy}
+              title={POLICY_HINTS[policy]}
+            >
+              {POLICIES.map((item) => (
+                <option key={item} value={item} data-policy={item}>
+                  {policyShortName(item)}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          {/*
+           * The filters.
+           *
+           * The two display switches live in a popover rather than in a
+           * rail, so the canvas gets the full width of the window.
+           */}
+          <div className="filters">
+            <button
+              className={filtersOpen ? 'secondary filters-toggle active' : 'secondary filters-toggle'}
+              onClick={() => setFiltersOpen((value) => !value)}
+              aria-expanded={filtersOpen}
+              aria-controls="filters-popover"
+              title="Show the display filters"
+            >
+              ☰ Filters
+            </button>
+            {filtersOpen && (
+              <div className="filters-popover" id="filters-popover">
+                <div className="rail-block">
+                  <h2 className="rail-title">Show</h2>
+                  <div className="rail-list">
+                    <RailSwitch
+                      label="Emphasise the conflict"
+                      checked={emphasis}
+                      onChange={setEmphasis}
+                    />
+                    <RailSwitch
+                      label="Idle locks"
+                      checked={showIdle}
+                      onChange={setShowIdle}
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+
           <button
             className="primary"
             onClick={handleRun}
@@ -691,6 +787,47 @@ export default function App() {
           >
             {busy ? 'Running…' : 'Run simulation'}
           </button>
+
+          {/*
+           * The inspector toggle.
+           *
+           * It is a labelled button rather than a handle in the gutter,
+           * because a handle with no label is a control nobody can find.
+           */}
+          <button
+            className={inspectorOpen ? 'secondary inspector-toggle active' : 'secondary inspector-toggle'}
+            onClick={toggleInspector}
+            aria-expanded={inspectorOpen}
+            aria-controls="inspector-panel"
+            title={
+              inspectorOpen ? 'Hide the inspector' : 'Show the inspector'
+            }
+          >
+            ☰ Inspector
+          </button>
+
+          {/*
+           * The outcome pill.
+           *
+           * It names the outcome of the run and the tick it happened on.
+           * Clicking it seeks to that tick and opens the Incident tab.
+           */}
+          {outcome && (
+            <button
+              className={`outcome-pill outcome-pill-${outcome.tone}${
+                outcome.tick ? ' outcome-pill-action' : ''
+              }`}
+              onClick={goToOutcome}
+              disabled={!outcome.tick}
+              title={
+                outcome.tick
+                  ? 'Go to the tick the run ended on'
+                  : 'The outcome of the run'
+              }
+            >
+              {outcome.text}
+            </button>
+          )}
         </div>
       </header>
 
@@ -701,67 +838,15 @@ export default function App() {
       )}
 
       {/* ---------------------------------------------------------- */}
-      {/* The left rail                                                */}
-      {/* ---------------------------------------------------------- */}
-      <aside
-        className={
-          leftCollapsed
-            ? 'console-rail console-rail-left console-rail-collapsed'
-            : 'console-rail console-rail-left'
-        }
-        aria-label="Map controls"
-      >
-        {leftCollapsed ? (
-          <button
-            className="rail-handle"
-            onClick={toggleLeft}
-            title="Open the controls"
-            aria-label="Open the controls"
-          >
-            <span aria-hidden="true">›</span>
-          </button>
-        ) : (
-          <>
-            <MapFilterRail
-              policies={POLICIES}
-              policy={policy}
-              onPolicyChange={setPolicy}
-              emphasis={emphasis}
-              onEmphasisChange={setEmphasis}
-              showIdle={showIdle}
-              onShowIdleChange={setShowIdle}
-            />
-            <button
-              className="rail-handle"
-              onClick={toggleLeft}
-              title="Hide the controls"
-              aria-label="Hide the controls"
-            >
-              <span aria-hidden="true">‹</span>
-            </button>
-          </>
-        )}
-      </aside>
-
-      {/* ---------------------------------------------------------- */}
-      {/* The map                                                      */}
+      {/* The canvas                                                  */}
       {/* ---------------------------------------------------------- */}
       <main className="console-map" aria-label="Visualization workspace">
-        <StatusBanner
-          narration={narration}
-          jobNames={jobNames}
-          resourceNames={resourceNames}
-          tick={snapshot?.tick ?? null}
-          phase={phase}
-          story={tickStory}
-        />
-
         {/*
          * The map field.
          *
-         * The event overlay lives inside it, floating over the canvas, so
-         * opening the event list never takes the map's height and never
-         * moves the topology.
+         * It is a plain flex column and the only child of the canvas
+         * column. Nothing floats over it except the zoom pill, which sits
+         * in the corner where there is nothing to cover.
          */}
         <div className="map-field-wrap">
           {view === 'topology' ? (
@@ -778,63 +863,41 @@ export default function App() {
               hideUnrelated={hideUnrelated}
               selected={selectedNode}
               highlighted={highlightedNodes}
-              contendedResourceIds={contendedResourceIds}
               incident={incidentContext}
+              structuralHolds={structuralHolds}
               onSelect={handleSelect}
             />
           ) : (
-          <WaitForGraph
-            snapshot={snapshot}
-            jobIds={jobIds}
-            jobNames={jobNames}
-            cycle={visibleCycle}
-            emphasis={emphasis}
-            hideUnrelated={hideUnrelated}
-            selected={selectedNode}
-            onSelect={handleSelect}
-          />
+            <WaitForGraph
+              snapshot={snapshot}
+              jobNames={jobNames}
+              cycle={visibleCycle}
+              emphasis={emphasis}
+              hideUnrelated={hideUnrelated}
+              selected={selectedNode}
+              onSelect={handleSelect}
+            />
           )}
-
-          {/*
-           * The event overlay.
-           *
-           * It floats over the canvas, closed by default, so the map has
-           * the whole field until the viewer asks for the history.
-           */}
-          <EventOverlay
-            snapshot={snapshot}
-            snapshots={run?.snapshots ?? []}
-            currentTick={playback.tick}
-            onSelectTick={seek}
-            jobNames={jobNames}
-            resourceNames={resourceNames}
-            onHighlight={setHighlightedNodes}
-          />
         </div>
 
         {/*
          * The legend lives under the field.
          *
          * It belongs to the drawing rather than to the controls, so it
-         * sits with the picture and is there whichever way the rails are
-         * folded. It is a strip of six short words rather than a list of
+         * sits with the picture. It is three short clusters — the
+         * entities, the states and the edges — rather than a list of
          * sentences.
          */}
         <div className="map-toolbar">
           <div className="map-toolbar-top">
             <span className="map-tick">
               {run
-                ? `${run.ticks} ticks · ${run.steps_executed} steps`
+                ? `${totalTicks} ticks · ${run.steps_executed} steps`
                 : 'No simulation loaded'}
             </span>
             <div className="map-toolbar-right">
               {run && (
-                <>
-                  <span className="badge">{policyShortName(run.policy)}</span>
-                  <span className={phaseBadgeClass(phase)}>
-                    {phaseLabel(phase).toUpperCase()}
-                  </span>
-                </>
+                <span className="badge">{policyShortName(run.policy)}</span>
               )}
             </div>
           </div>
@@ -845,51 +908,56 @@ export default function App() {
       </main>
 
       {/* ---------------------------------------------------------- */}
-      {/* The right rail                                               */}
+      {/* The inspector                                               */}
       {/* ---------------------------------------------------------- */}
       <aside
-        className={
-          rightCollapsed
-            ? 'console-rail console-rail-right console-rail-collapsed'
-            : 'console-rail console-rail-right'
-        }
+        className="console-inspector"
+        id="inspector-panel"
         aria-label="Inspector"
       >
-        {rightCollapsed ? (
-          <button
-            className="rail-handle"
-            onClick={toggleRight}
-            title="Open the inspector"
-            aria-label="Open the inspector"
-          >
-            <span aria-hidden="true">‹</span>
-          </button>
-        ) : (
+        {inspectorOpen && (
           <>
-            <InspectorRail
+            {/*
+             * The resize handle.
+             *
+             * It is a six-pixel strip on the left edge of the sidebar. It
+             * is a control, so it is a button with a name, even though it
+             * is drawn as a bare strip.
+             */}
+            <div
+              className="inspector-resize"
+              onPointerDown={startResize}
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize the inspector"
+              title="Drag to resize the inspector"
+            />
+
+            <InspectorSidebar
+              tab={inspectorTab}
+              onTabChange={setInspectorTab}
+              onHide={toggleInspector}
               snapshot={snapshot}
+              snapshots={run?.snapshots ?? []}
+              currentTick={playback.tick}
               narration={narration}
               run={run}
+              jobNames={jobNames}
+              resourceNames={resourceNames}
+              onSelectTick={seek}
+              onHighlight={setHighlightedNodes}
+              eventScope={eventScope}
+              onEventScopeChange={setEventScope}
+              selected={selectedNode}
+              onSelect={handleSelect}
+              inCycle={selectedInCycle}
               incident={incident}
               actions={actions}
               comparison={comparison}
-              jobNames={jobNames}
-              resourceNames={resourceNames}
-              resourceKinds={resourceKinds}
-              selected={selectedNode}
-              onSelect={handleSelect}
               onCompare={handleCompare}
               busy={busy}
               compareDisabled={!versionId}
             />
-            <button
-              className="rail-handle"
-              onClick={toggleRight}
-              title="Hide the inspector"
-              aria-label="Hide the inspector"
-            >
-              <span aria-hidden="true">›</span>
-            </button>
           </>
         )}
       </aside>
@@ -906,8 +974,44 @@ export default function App() {
           onSeek={seek}
           onSpeed={setSpeed}
           disabled={!run}
+          snapshots={run?.snapshots ?? []}
+          deadlockTick={incident?.detected_tick ?? null}
         />
       </div>
+    </div>
+  )
+}
+
+/**
+ * One of the two display switches.
+ *
+ * The switch is a button rather than a native checkbox, because the
+ * header already uses custom controls and the two ought to look like they
+ * belong together. The state is still announced: the button carries
+ * `role="switch"` and `aria-checked`, so a screen reader says "on" or
+ * "off" the same way it would for the checkbox it replaces.
+ */
+interface RailSwitchProps {
+  label: string
+  checked: boolean
+  onChange: (checked: boolean) => void
+}
+
+function RailSwitch({ label, checked, onChange }: RailSwitchProps) {
+  return (
+    <div className="rail-check">
+      <button
+        className={checked ? 'rail-switch rail-switch-on' : 'rail-switch'}
+        role="switch"
+        aria-checked={checked}
+        aria-label={label}
+        onClick={() => onChange(!checked)}
+      >
+        <span className="rail-switch-track" aria-hidden="true">
+          <span className="rail-switch-knob" />
+        </span>
+      </button>
+      <span className="rail-check-text">{label}</span>
     </div>
   )
 }

@@ -261,7 +261,44 @@ try {
         banner: document.querySelectorAll('header.app-header, [role="banner"]').length,
         main: document.querySelectorAll('main, [role="main"]').length,
         regions: document.querySelectorAll('section[aria-label], [role="region"]').length,
+        /*
+         * The inspector sidebar.
+         *
+         * It is a landmark of its own, so a screen reader can jump to it
+         * without walking through the canvas.
+         */
+        inspector: document.querySelectorAll('aside[aria-label="Inspector"]').length,
       }
+
+      /*
+       * The inspector's tabs.
+       *
+       * A tab strip has to say what it is: a tablist with tabs in it,
+       * each pointing at the panel it controls, and the selected one
+       * marked as selected.
+       */
+      const tabs = [...document.querySelectorAll('[role="tab"]')]
+      const tabProblems = []
+      if (tabs.length === 0) {
+        tabProblems.push('no tabs found')
+      }
+      for (const tab of tabs) {
+        if (tab.getAttribute('aria-selected') === null) {
+          tabProblems.push('a tab has no aria-selected')
+        }
+        const controls = tab.getAttribute('aria-controls')
+        if (!controls) {
+          tabProblems.push('a tab controls nothing')
+          continue
+        }
+        if (!document.getElementById(controls)) {
+          tabProblems.push('a tab points at a panel that is not there')
+        }
+      }
+      const tablist = document.querySelectorAll('[role="tablist"]').length
+      const selectedTabs = tabs.filter(
+        (t) => t.getAttribute('aria-selected') === 'true',
+      ).length
 
       return JSON.stringify({
         checked,
@@ -273,6 +310,10 @@ try {
         unlabelledButtons: unlabelled.length,
         unlabelledInputs: unlabelledInputs.length,
         landmarks,
+        tablist,
+        tabCount: tabs.length,
+        selectedTabs,
+        tabProblems,
         lang: document.documentElement.lang,
         svgLabelled: [...document.querySelectorAll('svg')].every(
           (s) => s.getAttribute('aria-label') || s.getAttribute('aria-labelledby') ||
@@ -317,7 +358,27 @@ try {
     data.svgLabelled === true,
   )
   console.log(
-    `  landmarks: banner=${data.landmarks.banner} main=${data.landmarks.main} regions=${data.landmarks.regions}`,
+    `  landmarks: banner=${data.landmarks.banner} main=${data.landmarks.main} regions=${data.landmarks.regions} inspector=${data.landmarks.inspector}`,
+  )
+  report(
+    'the inspector sidebar is a landmark',
+    data.landmarks.inspector === 1,
+    `${data.landmarks.inspector}`,
+  )
+  report(
+    'the inspector tabs are a tablist',
+    data.tablist >= 1 && data.tabCount >= 4,
+    `${data.tabCount} tabs in ${data.tablist} tablists`,
+  )
+  report(
+    'exactly one inspector tab is selected',
+    data.selectedTabs === 1,
+    `${data.selectedTabs} selected`,
+  )
+  report(
+    'every inspector tab points at a panel that exists',
+    data.tabProblems.length === 0,
+    data.tabProblems.join('; '),
   )
 
   console.log(

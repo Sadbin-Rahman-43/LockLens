@@ -2,14 +2,40 @@
  * Playback transport: step, play, scrub, and speed.
  *
  * The transport lives in the dock at the bottom of the window, so it is
- * always reachable without scrolling. The scrubber is the primary
- * control, so it gets the most room and a generous hit area. The tick
- * readout is monospaced and tabular so the numbers do not jitter while
- * the run plays.
+ * always reachable without scrolling. The scrubber is the primary control,
+ * so it gets the most room and a generous hit area. The tick readout is
+ * monospaced and tabular so the numbers do not jitter while the run plays.
+ *
+ * ## Distinct icons
+ *
+ * The three buttons have to be told apart at a glance. They used to be a
+ * left triangle, a right triangle and a pair of bars, which is a set of
+ * glyphs that look alike at 17px and are impossible to name. They are now
+ * `⏮`, `▶`/`⏸` and `⏭`: the skip-to-start and skip-to-end shapes are
+ * visibly different from a bare play triangle, and the pause is two bars
+ * rather than a filled block.
+ *
+ * ## The annotated scrubber
+ *
+ * Under the range input there is a track of **tick notches**, one per tick,
+ * with two kinds of marker on it:
+ *
+ *   - an **amber mark** where lock contention begins, so the viewer can see
+ *     where the run stopped being peaceful
+ *   - a **red `!`** at the exact tick the deadlock was detected, and it is
+ *     a button: clicking it seeks to that tick
+ *
+ * The markers sit in a layer above the input with `pointer-events: none`,
+ * so they never block scrubbing. The `!` is the one exception — it is a
+ * button, and it has to be clickable.
  */
+
+import { useMemo } from 'react'
 
 import { SPEEDS } from '../playback'
 import type { PlaybackState } from '../playback'
+import { formatTickCounter } from '../tickformat'
+import type { TickSnapshot } from '../types'
 
 interface Props {
   state: PlaybackState
@@ -19,6 +45,13 @@ interface Props {
   onSeek: (tick: number) => void
   onSpeed: (speed: number) => void
   disabled: boolean
+  /**
+   * The frames of the run, so the scrubber can be annotated with the
+   * ticks where the conflict started and where the deadlock was found.
+   */
+  snapshots?: TickSnapshot[]
+  /** The tick the deadlock was detected on, if there was one. */
+  deadlockTick?: number | null
 }
 
 export function Transport({
@@ -29,6 +62,8 @@ export function Transport({
   onSeek,
   onSpeed,
   disabled,
+  snapshots = [],
+  deadlockTick = null,
 }: Props) {
   const total = Math.max(state.total, 1)
   const tick = Math.min(state.tick, total)
@@ -65,6 +100,42 @@ export function Transport({
       ? 'Replay the run from the beginning'
       : 'Play the run'
 
+  /*
+   * The ticks where the conflict began.
+   *
+   * A tick carries contention when it has a wait edge — somebody is
+   * waiting for a lock somebody else holds — or when one of its events
+   * says a job was blocked, refused or preempted. These are the amber
+   * marks on the scrubber.
+   */
+  const contentionTicks = useMemo(() => {
+    const marks = new Set<number>()
+    for (const snapshot of snapshots) {
+      const blocked = snapshot.wait_edges.length > 0
+      const refused = snapshot.events.some(
+        (raw) =>
+          raw.includes(' blocked on ') ||
+          raw.includes(' refused ') ||
+          raw.includes(' preempted '),
+      )
+      if (blocked || refused) marks.add(snapshot.tick)
+    }
+    return marks
+  }, [snapshots])
+
+  /*
+   * The position of a tick along the track.
+   *
+   * The track runs from the first tick to the last, so a tick of `total`
+   * sits at the far right and the first tick at the far left. The one
+   * frame in between is handled by the same formula, so a single-tick run
+   * does not divide by zero.
+   */
+  const positionOf = (value: number) => {
+    if (total <= 1) return 0
+    return ((value - 1) / (total - 1)) * 100
+  }
+
   return (
     <div className="dock-transport">
       <div className="dock-transport-buttons">
@@ -75,7 +146,7 @@ export function Transport({
           title="Previous tick"
           aria-label="Previous tick"
         >
-          <span aria-hidden="true">◀</span>
+          <span aria-hidden="true">⏮</span>
         </button>
         <button
           className="dock-btn dock-btn-play"
@@ -85,7 +156,7 @@ export function Transport({
           aria-label={playAccessibleName}
         >
           <span aria-hidden="true">
-            {state.playing ? '❚❚' : replaying ? '↺' : '▶'}
+            {state.playing ? '⏸' : replaying ? '↺' : '▶'}
           </span>
         </button>
         <button
@@ -95,25 +166,74 @@ export function Transport({
           title="Next tick"
           aria-label="Next tick"
         >
-          <span aria-hidden="true">▶</span>
+          <span aria-hidden="true">⏭</span>
         </button>
       </div>
 
       <div className="dock-scrub">
-        <input
-          className="dock-scrubber"
-          type="range"
-          min={1}
-          max={total}
-          value={tick}
-          onChange={(event) => onSeek(Number(event.target.value))}
-          disabled={disabled}
-          aria-label="Timeline scrubber"
-          style={{ ['--scrub-progress' as string]: `${progress}%` }}
-        />
+        <div className="dock-scrub-track">
+          <input
+            className="dock-scrubber"
+            type="range"
+            min={1}
+            max={total}
+            value={tick}
+            onChange={(event) => onSeek(Number(event.target.value))}
+            disabled={disabled}
+            aria-label="Timeline scrubber"
+            style={{ ['--scrub-progress' as string]: `${progress}%` }}
+          />
+
+          {/*
+           * The annotation track.
+           *
+           * It sits under the scrubber and is never interactive, apart from
+           * the deadlock badge, which is a button.
+           */}
+          <div className="dock-annotations" aria-hidden="true">
+            {Array.from({ length: total }, (_, index) => index + 1).map(
+              (value) => (
+                <span
+                  key={value}
+                  className="dock-notch"
+                  style={{ left: `${positionOf(value)}%` }}
+                />
+              ),
+            )}
+
+            {[...contentionTicks].map((value) => (
+              <span
+                key={`contention-${value}`}
+                className="dock-marker dock-marker-contention"
+                style={{ left: `${positionOf(value)}%` }}
+                title={`Contention at tick ${value}`}
+              />
+            ))}
+          </div>
+
+          {/*
+           * The deadlock badge.
+           *
+           * It is a button, so the viewer can jump straight to the tick the
+           * deadlock was found on. It sits outside the `aria-hidden` layer
+           * because it is an action, not a decoration.
+           */}
+          {deadlockTick !== null && deadlockTick >= 1 && deadlockTick <= total && (
+            <button
+              className="dock-deadlock-badge"
+              style={{ left: `${positionOf(deadlockTick)}%` }}
+              onClick={() => onSeek(deadlockTick)}
+              disabled={disabled}
+              title={`The deadlock was detected at tick ${deadlockTick}`}
+              aria-label={`Jump to the deadlock at tick ${deadlockTick}`}
+            >
+              !
+            </button>
+          )}
+        </div>
+
         <div className="dock-readout">
-          <span className="tick">T{String(tick).padStart(2, '0')}</span>
-          <span className="muted">/ {total}</span>
+          <span className="tick mono">{formatTickCounter(tick, total)}</span>
           {/*
            * The end of the stream, said plainly.
            *

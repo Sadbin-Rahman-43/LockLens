@@ -1,12 +1,16 @@
 /**
- * Probe the event overlay.
+ * Probe the event stream.
  *
- * The overlay is a floating panel over the canvas, so the three things that
- * could go wrong are checked here:
+ * The event history used to be a floating panel over the canvas. It is now
+ * the first tab of the docked inspector sidebar, so the three things that
+ * could go wrong have changed with it:
  *
- *   1. It is closed when the map first appears.
- *   2. Opening it does not resize the map, because the map is the point of
- *      the screen and an overlay that pushes it around is not an overlay.
+ *   1. The list must **not** cover the canvas. This is the opposite of
+ *      what the probe used to assert — the old overlay was allowed to
+ *      overlap the map, and the whole point of the redesign is that it no
+ *      longer can.
+ *   2. Opening the list must not resize the map, because the map is the
+ *      point of the screen.
  *   3. Choosing an event seeks the replay to that event's tick and
  *      highlights the jobs and locks the event names.
  */
@@ -125,7 +129,7 @@ try {
   `)
   await sleep(4000)
 
-  /* The overlay is measured against a drawn map, so wait for one. */
+  /* The stream is measured against a drawn map, so wait for one. */
   await waitForPage(
     () => evaluate(RUN_HAS_JOBS),
     (ready) => ready === true,
@@ -154,16 +158,21 @@ try {
       })()
     `)
 
-  // 1. Closed by default.
-  const closedState = await evaluate(`
+  // 1. The stream is docked: it does not sit on the canvas.
+  const dockedState = await evaluate(`
     (() => {
-      const overlay = document.querySelector('.event-overlay')
-      const toggle = document.querySelector('.event-overlay-toggle')
+      const stream = document.querySelector('.event-stream')
+      const tab = document.querySelector('#inspector-tab-events')
+      const sidebar = document.querySelector('.console-inspector')
       return {
-        hasOverlay: Boolean(overlay),
-        openClass: overlay ? overlay.className.includes('event-overlay-open') : null,
-        rowsInDom: document.querySelectorAll('.event-list li').length,
-        toggleLabel: toggle ? toggle.getAttribute('aria-label') : null,
+        hasTab: Boolean(tab),
+        hasSidebar: Boolean(sidebar),
+        // The overlay is gone: nothing may float over the canvas any more.
+        hasOverlay: Boolean(document.querySelector('.event-overlay')),
+        hasOverlayToggle: Boolean(document.querySelector('.event-overlay-toggle')),
+        streamInsideSidebar: Boolean(
+          stream && sidebar && sidebar.contains(stream),
+        ),
       }
     })()
   `)
@@ -171,12 +180,12 @@ try {
   const beforeOpen = await mapBox()
   const tickBefore = await tickOf()
 
-  // 2. Open it and check the map did not move.
+  // Open the stream's tab.
   await evaluate(`
     (() => {
-      const toggle = document.querySelector('.event-overlay-toggle')
-      if (!toggle) return false
-      toggle.click()
+      const tab = document.querySelector('#inspector-tab-events')
+      if (!tab) return false
+      tab.click()
       return true
     })()
   `)
@@ -185,24 +194,30 @@ try {
   const afterOpen = await mapBox()
   const openState = await evaluate(`
     (() => {
-      const overlay = document.querySelector('.event-overlay')
+      const stream = document.querySelector('.event-stream')
       const rows = [...document.querySelectorAll('.event-list li')]
+      const stage = document.querySelector('.map-stage')
+      let overlapsMap = null
+      if (stream && stage) {
+        const o = stream.getBoundingClientRect()
+        const s = stage.getBoundingClientRect()
+        const overlapsX = Math.min(o.right, s.right) - Math.max(o.left, s.left)
+        const overlapsY = Math.min(o.bottom, s.bottom) - Math.max(o.top, s.top)
+        overlapsMap = overlapsX > 0 && overlapsY > 0
+      }
       return {
-        openClass: overlay ? overlay.className.includes('event-overlay-open') : null,
         rows: rows.length,
         firstRow: rows.length ? rows[0].textContent.trim() : null,
-        overlayPosition: overlay ? getComputedStyle(overlay).position : null,
-        // An overlay floats above the canvas rather than taking space from it.
-        overlayOverlapsMap: (() => {
-          if (!overlay) return null
-          const o = overlay.getBoundingClientRect()
-          const stage = document.querySelector('.map-stage')
-          if (!stage) return null
-          const s = stage.getBoundingClientRect()
-          const overlapsX = Math.min(o.right, s.right) - Math.max(o.left, s.left)
-          const overlapsY = Math.min(o.bottom, s.bottom) - Math.max(o.top, s.top)
-          return overlapsX > 0 && overlapsY > 0
-        })(),
+        streamPosition: stream ? getComputedStyle(stream).position : null,
+        // The new assertion: the list must NOT cover the canvas.
+        streamOverlapsMap: overlapsMap,
+        // The docked list is in normal flow, never absolutely positioned.
+        streamIsAbsolute:
+          stream ? getComputedStyle(stream).position === 'absolute' : null,
+        groups: document.querySelectorAll('.event-stream-group').length,
+        titles: [...document.querySelectorAll('.event-stream-title')].map(
+          (el) => el.textContent.trim(),
+        ),
       }
     })()
   `)
@@ -229,10 +244,10 @@ try {
 
   const runScope = await evaluate(`
     (() => {
-      const groups = [...document.querySelectorAll('.timeline-group')]
+      const groups = [...document.querySelectorAll('.event-stream-group')]
       return {
         groups: groups.length,
-        ticks: groups.map(g => g.querySelector('.timeline-group-tick')?.textContent?.trim() ?? null),
+        ticks: groups.map(g => g.querySelector('.event-stream-chip')?.textContent?.trim() ?? null),
       }
     })()
   `)
@@ -244,8 +259,8 @@ try {
    */
   await evaluate(`
     (() => {
-      const groups = [...document.querySelectorAll('.timeline-group')]
-      const group = groups.find(g => (g.querySelector('.timeline-group-tick')?.textContent ?? '') === 'T19')
+      const groups = [...document.querySelectorAll('.event-stream-group')]
+      const group = groups.find(g => (g.querySelector('.event-stream-chip')?.textContent ?? '') === 'T19')
         ?? groups[groups.length - 1]
       if (!group) return false
       const row = group.querySelector('.event-row')
@@ -285,7 +300,7 @@ try {
   console.log(
     JSON.stringify(
       {
-        closedState,
+        dockedState,
         openState,
         beforeOpen,
         afterOpen,

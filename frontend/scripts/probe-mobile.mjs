@@ -130,7 +130,7 @@ try {
       const label = document.querySelector('.map-node-name')
       const lr = label ? label.getBoundingClientRect() : null
 
-      const toggle = document.querySelector('.event-overlay-toggle')
+      const toggle = document.querySelector('.map-controls')
       const tr = toggle ? toggle.getBoundingClientRect() : null
       const field2 = document.querySelector('.map-field-wrap')
       const fr = field2 ? field2.getBoundingClientRect() : null
@@ -140,7 +140,7 @@ try {
       const rr = ring ? ring.getBoundingClientRect() : null
 
       // The label pills, measured from the page rather than guessed.
-      const pills = [...document.querySelectorAll('.map-node-pill-bg')].map(rect => {
+      const pills = [...document.querySelectorAll('.map-node-card')].map(rect => {
         const r = rect.getBoundingClientRect()
         const owner = rect.closest('.map-node')
         const text = owner ? owner.querySelector('.map-node-name') : null
@@ -179,7 +179,7 @@ try {
         ringHeight: rr ? Math.round(rr.height) : null,
         labelHeight: lr ? Math.round(lr.height) : null,
         pillOverlaps,
-        // Where the events pill sits, so it can be checked against the nodes.
+        // Where the zoom pill sits, so it can be checked against the nodes.
         eventsPill: tr && fr
           ? {
               left: Math.round(tr.left - fr.left),

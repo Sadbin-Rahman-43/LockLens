@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
-    "test": "node --test src/playback.test.ts src/events.test.ts src/viewport.test.ts src/topology.test.ts src/runphase.test.ts src/narrate.test.ts src/tickstory.test.ts",
+    "test": "node --test src/playback.test.ts src/events.test.ts src/viewport.test.ts src/topology.test.ts src/topology.tiers.test.ts src/runphase.test.ts src/narrate.test.ts src/tickstory.test.ts src/tickformat.test.ts src/nodehistory.test.ts",
     "typecheck": "tsc --noEmit",
     "audit:layout": "node scripts/layout-audit.mjs",
     "audit:visual": "node scripts/visual-audit.mjs",

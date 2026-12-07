@@ -1,18 +1,18 @@
 /**
  * The service map.
  *
- * A full-bleed dark canvas holding the cluster as a free-form network, in
- * the visual language of a network graph console:
+ * A full-bleed dark canvas holding the cluster as a set of **pill-cards**
+ * arranged in **semantic tiers**:
  *
- *   - a node is a **circle**, and its size says how much it matters now
- *   - a job in the deadlock cycle is the biggest circle on the canvas and
- *     the only red one
- *   - a lock is a smaller circle in a cooler colour, because a lock is
- *     something a job reaches inward for
- *   - the name of a node floats above it in a small dark pill, because a
- *     name inside a circle of this size would be unreadable
+ *   - a node is a **pill-card**: an entity icon on the left, the name in
+ *     the middle, and a status badge on the right. Every card is the same
+ *     height, so a row of them reads as a row
+ *   - the tiers are **Storage** at the top, **Coordination** in the middle
+ *     and **Replicas** at the bottom, so the architecture of the cluster is
+ *     legible at a glance
  *   - the edges are thin coloured lines with arrowheads: amber for a
- *     request, grey and dashed for an ownership, red for the deadlock
+ *     request, grey and dashed for an ownership, a faint dash for the
+ *     structure of the run, red for the deadlock
  *   - a soft blue glow sits in the middle of the canvas, so the field has
  *     depth rather than being a flat rectangle
  *
@@ -32,14 +32,11 @@ import {
   type Narration,
 } from '../narrate'
 import {
-  pillWidth,
+  cardEdgePoint,
   topologyLayout,
-  IDLE_RESOURCE_RING_RADIUS,
   MIN_FIELD_SQUASH,
-  RING_SQUASH,
   type Topology,
   type TopologyActivity,
-  type TopologyNode,
 } from '../topology'
 import type { TickSnapshot } from '../types'
 import {
@@ -48,6 +45,7 @@ import {
   FIT_PADDING,
   type Viewport,
 } from '../viewport'
+import { NodeCard } from './NodeCard'
 
 interface Props {
   snapshot: TickSnapshot | null
@@ -72,14 +70,6 @@ interface Props {
   /** The node the viewer has selected, so it can be marked. */
   selected?: string | null
   /**
-   * The locks the run as a whole contends for.
-   *
-   * These are drawn in the middle of the picture and the rest are pushed
-   * out to the edge. The set comes from the whole run rather than from
-   * the current tick, so a lock never moves between the two.
-   */
-  contendedResourceIds?: string[]
-  /**
    * The nodes the viewer has asked to see, because they were picked in the
    * event list.
    *
@@ -95,49 +85,20 @@ interface Props {
    * recovered detection tick an ordinary one, and the two would disagree.
    */
   incident?: IncidentContext | null
+  /**
+   * The locks each job held at some point in the run.
+   *
+   * These are the structural edges: the architecture of the cluster, drawn
+   * faintly, and visible from the first frame rather than only once the
+   * conflict has started.
+   */
+  structuralHolds?: Record<string, string[]>
   /** Called when a node is clicked, for the detail panel. */
   onSelect?: (nodeId: string | null) => void
 }
 
 const MIN_SCALE = 0.4
 const MAX_SCALE = 2.6
-
-/** The glyph drawn inside a lock circle. */
-const KIND_GLYPH: Record<string, string> = {
-  disk: '▤',
-  log_segment: '▥',
-  replication_lock: '⚿',
-}
-
-/** The fill of a node circle, by tone. */
-function nodeFill(node: TopologyNode): string {
-  if (node.kind === 'resource') {
-    if (node.tone === 'cycle') return '#7f1d1d'
-    if (node.tone === 'resource') return '#1e3a5f'
-    return '#131a24'
-  }
-  if (node.tone === 'cycle') return '#7f1d1d'
-  if (node.state === 'BLOCKED') return '#78350f'
-  if (node.state === 'RUNNING') return '#1e3a8a'
-  if (node.state === 'DONE') return '#14532d'
-  if (node.state === 'CANCELLED') return '#7f1d1d'
-  return '#1c2430'
-}
-
-/** The stroke of a node circle, by tone. */
-function nodeStroke(node: TopologyNode): string {
-  if (node.kind === 'resource') {
-    if (node.tone === 'cycle') return '#f87171'
-    if (node.tone === 'resource') return '#60a5fa'
-    return '#4b5f77'
-  }
-  if (node.tone === 'cycle') return '#f87171'
-  if (node.state === 'BLOCKED') return '#f59e0b'
-  if (node.state === 'RUNNING') return '#60a5fa'
-  if (node.state === 'DONE') return '#4ade80'
-  if (node.state === 'CANCELLED') return '#f87171'
-  return '#4b5f77'
-}
 
 /**
  * The colour a node pulses in when it takes part in a change.
@@ -157,29 +118,37 @@ const ACTIVITY_COLOR: Record<TopologyActivity, string> = {
 }
 
 /**
- * The ends of an edge, pulled back to the edge of the circles it joins.
+ * The ends of an edge, pulled back to the edge of the cards it joins.
  *
- * The line has to stop at the circle, not at its centre, or the arrowhead
- * disappears under the node.
+ * The line has to stop at the card, not at its centre, or the arrowhead
+ * disappears under the node. A card is a rectangle, so the boundary is
+ * found by walking out from the centre along the direction of the line.
  */
 function edgeEnds(
   from: { x: number; y: number },
   to: { x: number; y: number },
-  fromRadius: number,
-  toRadius: number,
+  fromWidth: number,
+  fromHeight: number,
+  toWidth: number,
+  toHeight: number,
 ) {
-  const dx = to.x - from.x
-  const dy = to.y - from.y
+  const start = cardEdgePoint(from, to, fromWidth, fromHeight)
+  const end = cardEdgePoint(to, from, toWidth, toHeight)
+
+  /*
+   * The arrowhead sits just outside the card it points at, so it does not
+   * disappear underneath the pill.
+   */
+  const dx = end.x - start.x
+  const dy = end.y - start.y
   const distance = Math.hypot(dx, dy) || 1
+  const headGap = 2
 
   return {
-    start: {
-      x: from.x + (dx / distance) * fromRadius,
-      y: from.y + (dy / distance) * fromRadius,
-    },
+    start,
     end: {
-      x: to.x - (dx / distance) * (toRadius + 7),
-      y: to.y - (dy / distance) * (toRadius + 7),
+      x: end.x - (dx / distance) * headGap,
+      y: end.y - (dy / distance) * headGap,
     },
   }
 }
@@ -197,8 +166,8 @@ export function ServiceMap({
   hideUnrelated = false,
   selected: selectedProp = null,
   highlighted = [],
-  contendedResourceIds = [],
   incident = null,
+  structuralHolds = {},
   onSelect,
 }: Props) {
   const [viewport, setViewport] = useState<Viewport>({ scale: 1, x: 0, y: 0 })
@@ -209,7 +178,7 @@ export function ServiceMap({
   /*
    * The selection can be owned by the shell or by the map.
    *
-   * The workbench keeps the selection in the shell so the inspector rail
+   * The workbench keeps the selection in the shell so the inspector sidebar
    * can show it, but the map still tracks its own selection so it works
    * on its own.
    */
@@ -244,33 +213,19 @@ export function ServiceMap({
   }, [snapshot])
 
   /*
-   * How narrow the drawing is drawn.
+   * The natural width of the drawing is measured from the drawing itself
+   * rather than guessed, because the width depends on how long the names
+   * are.
    *
-   * The topology is wider than it is tall, so on a tall, narrow field —
-   * a phone — the fit would have to shrink the whole graph to make it fit
+   * The topology is wider than it is tall, so on a tall, narrow field — a
+   * phone — the fit would have to shrink the whole graph to make it fit
    * the width, and the labels would end up too small to read. Instead the
-   * rings are pulled in from the sides when the field is narrow, which
+   * bands are pulled in from the sides when the field is narrow, which
    * keeps the labels readable and the whole graph on screen.
    *
-   * The arrangement does not change: the angles, the order of the nodes
-   * and which ring each one sits on are all the same, only the shape of
-   * the field they sit in does.
-   */
-  /*
-   * How narrow the drawing is drawn.
-   *
-   * The topology is wider than it is tall, so on a tall, narrow field —
-   * a phone — the fit would have to shrink the whole graph to make it fit
-   * the width, and the labels would end up too small to read. Instead the
-   * rings are pulled in from the sides when the field is narrow, which
-   * keeps the labels readable and the whole graph on screen.
-   *
-   * The arrangement does not change: the angles, the order of the nodes
-   * and which ring each one sits on are all the same, only the shape of
-   * the field they sit in does.
-   *
-   * The natural width is measured from the drawing itself rather than
-   * guessed, because the width depends on how long the names are.
+   * The arrangement does not change: the tiers, the order of the nodes and
+   * which band each one sits in are all the same, only the shape of the
+   * field they sit in does.
    */
   const naturalGraph: Topology | null = useMemo(() => {
     if (!snapshot) return null
@@ -282,7 +237,8 @@ export function ServiceMap({
       resourceKinds,
       focusOnly,
       showIdle,
-      contendedResourceIds,
+      1,
+      structuralHolds,
     )
   }, [
     snapshot,
@@ -292,7 +248,7 @@ export function ServiceMap({
     resourceKinds,
     focusOnly,
     showIdle,
-    contendedResourceIds,
+    structuralHolds,
   ])
 
   const fieldSquash = useMemo(() => {
@@ -327,8 +283,8 @@ export function ServiceMap({
       resourceKinds,
       focusOnly,
       showIdle,
-      contendedResourceIds,
       fieldSquash,
+      structuralHolds,
     )
   }, [
     snapshot,
@@ -338,9 +294,9 @@ export function ServiceMap({
     resourceKinds,
     focusOnly,
     showIdle,
-    contendedResourceIds,
     fieldSquash,
     naturalGraph,
+    structuralHolds,
   ])
 
   const narration: Narration | null = useMemo(() => {
@@ -359,11 +315,7 @@ export function ServiceMap({
     if (fieldSize.width === 0 || fieldSize.height === 0) return
 
     const fit = fitToViewport(graph.bounds, fieldSize.width, fieldSize.height)
-    setViewport({
-      scale: fit.scale,
-      x: fieldSize.width / 2 - (graph.bounds.minX + graph.bounds.width / 2) * fit.scale,
-      y: fieldSize.height / 2 - (graph.bounds.minY + graph.bounds.height / 2) * fit.scale,
-    })
+    setViewport({ scale: fit.scale, x: fit.x, y: fit.y })
   }, [graph, fieldSize])
 
   const onWheel = useCallback(
@@ -420,6 +372,28 @@ export function ServiceMap({
     [onSelect],
   )
 
+  const zoomBy = useCallback(
+    (factor: number) => {
+      setViewport((current) =>
+        zoomAround(
+          current,
+          factor,
+          fieldSize.width / 2,
+          fieldSize.height / 2,
+          MIN_SCALE,
+          MAX_SCALE,
+        ),
+      )
+    },
+    [fieldSize],
+  )
+
+  const fit = useCallback(() => {
+    if (!graph) return
+    const fitted = fitToViewport(graph.bounds, fieldSize.width, fieldSize.height)
+    setViewport({ scale: fitted.scale, x: fitted.x, y: fitted.y })
+  }, [graph, fieldSize])
+
   if (!snapshot || !graph) {
     return (
       <div className="map-stage map-stage-empty" ref={stageRef}>
@@ -431,20 +405,6 @@ export function ServiceMap({
   }
 
   const highlightedSet = new Set(highlighted)
-
-  /*
-   * The faint shape that shows the deadlock cycle.
-   *
-   * It is drawn behind the nodes and the edges, so it reads as a property
-   * of the field rather than as another thing on it. It is what lets the
-   * viewer see that these jobs form a loop before they find the arrows.
-   */
-  const cycleRing = (() => {
-    const cycleNodes = graph.jobs.filter((job) => job.inCycle)
-    if (cycleNodes.length < 2) return null
-    const points = cycleNodes.map((job) => job.position)
-    return `M ${points.map((point) => `${point.x} ${point.y}`).join(' L ')} Z`
-  })()
 
   return (
     <div className="map-stage" ref={stageRef}>
@@ -505,6 +465,17 @@ export function ServiceMap({
           >
             <path d="M 0 0 L 10 5 L 0 10 z" fill="#64748b" />
           </marker>
+          <marker
+            id="map-arrow-structure"
+            viewBox="0 0 10 10"
+            refX="9"
+            refY="5"
+            markerWidth="4"
+            markerHeight="4"
+            orient="auto-start-reverse"
+          >
+            <path d="M 0 0 L 10 5 L 0 10 z" fill="#334155" />
+          </marker>
           <radialGradient id="map-glow" cx="50%" cy="46%" r="58%">
             <stop offset="0%" stopColor="#1d4370" stopOpacity="0.72" />
             <stop offset="48%" stopColor="#0d1520" stopOpacity="0.28" />
@@ -526,47 +497,33 @@ export function ServiceMap({
           transform={`translate(${viewport.x} ${viewport.y}) scale(${viewport.scale})`}
         >
           {/*
-           * The rings the nodes sit on.
+           * The tier bands.
            *
-           * They are drawn as ellipses, squashed the same way the nodes are
-           * placed, so the guide lines follow the shape of the drawing
-           * rather than cutting across it.
+           * They are drawn as faint horizontal rules with the tier's name
+           * at the left, so the architecture reads off the picture without
+           * a legend. The bands are squashed the same way the nodes are
+           * placed, so the guide lines follow the nodes that sit in them.
            */}
-          <ellipse
-            className="map-ring"
-            cx={graph.centre.x}
-            cy={graph.centre.y}
-            rx={graph.jobRadius}
-            ry={graph.jobRadius * RING_SQUASH}
-          />
-          <ellipse
-            className="map-ring map-ring-inner"
-            cx={graph.centre.x}
-            cy={graph.centre.y}
-            rx={graph.resourceRadius}
-            ry={graph.resourceRadius * RING_SQUASH}
-          />
-          {/*
-           * The ring the idle locks sit on.
-           *
-           * It is drawn because those locks are on a ring of their own,
-           * and a node floating with no guide under it looks like it has
-           * been dropped on the field rather than placed on it.
-           */}
-          {graph.resources.some((node) => !node.emphasised) && (
-            <ellipse
-              className="map-ring map-ring-quiet"
-              cx={graph.centre.x}
-              cy={graph.centre.y}
-              rx={IDLE_RESOURCE_RING_RADIUS * graph.fieldSquash}
-              ry={IDLE_RESOURCE_RING_RADIUS * RING_SQUASH}
-            />
-          )}
-
-          {/* The shape of the deadlock cycle. */}
-          {cycleRing && (
-            <path className="map-cycle-ring" d={cycleRing} />
-          )}
+          <g className="map-bands">
+            {graph.tiers.map((band) => (
+              <g key={band.tier} className={`map-band map-band-${band.tier}`}>
+                <line
+                  className="map-band-rule"
+                  x1={graph.bounds.minX + 12}
+                  y1={band.y}
+                  x2={graph.bounds.maxX - 12}
+                  y2={band.y}
+                />
+                <text
+                  className="map-tier-label"
+                  x={graph.bounds.minX + 16}
+                  y={band.y - 30}
+                >
+                  {band.label}
+                </text>
+              </g>
+            ))}
+          </g>
 
           {/* The edges. */}
           <g className="map-edges">
@@ -574,13 +531,19 @@ export function ServiceMap({
               const ends = edgeEnds(
                 edge.from,
                 edge.to,
-                edge.fromRadius,
-                edge.toRadius,
+                edge.fromWidth,
+                edge.fromHeight,
+                edge.toWidth,
+                edge.toHeight,
               )
 
               const className = [
                 'map-edge',
-                edge.relation === 'request' ? 'map-edge-wait' : 'map-edge-hold',
+                edge.relation === 'request'
+                  ? 'map-edge-wait'
+                  : edge.relation === 'ownership'
+                    ? 'map-edge-hold'
+                    : 'map-edge-structure',
                 edge.cyclic ? 'map-edge-cycle' : '',
                 edge.activity ? 'map-edge-active' : '',
                 // An edge that is context rather than conflict is drawn
@@ -597,7 +560,9 @@ export function ServiceMap({
                     ? 'url(#map-arrow-cycle)'
                     : edge.relation === 'request'
                       ? 'url(#map-arrow-wait)'
-                      : 'url(#map-arrow-hold)'
+                      : edge.relation === 'ownership'
+                        ? 'url(#map-arrow-hold)'
+                        : 'url(#map-arrow-structure)'
 
               const stroke = edge.cyclic
                 ? edge.relation === 'request'
@@ -605,7 +570,9 @@ export function ServiceMap({
                   : '#fb923c'
                 : edge.relation === 'request'
                   ? '#f59e0b'
-                  : '#64748b'
+                  : edge.relation === 'ownership'
+                    ? '#64748b'
+                    : '#334155'
 
               return (
                 <g key={edge.id} className={className}>
@@ -646,7 +613,7 @@ export function ServiceMap({
 
           {/* The nodes. */}
           <g className="map-nodes">
-            {[...graph.resources, ...graph.jobs].map((node) => {
+            {[...graph.jobs, ...graph.resources].map((node) => {
               const isSelected = selected === node.id
               const isHighlighted = highlightedSet.has(node.id)
 
@@ -667,7 +634,7 @@ export function ServiceMap({
 
               const className = [
                 'map-node',
-                node.kind === 'job' ? 'map-node-job' : 'map-node-resource',
+                node.tier ? `map-node-tier-${node.tier}` : '',
                 node.tone === 'cycle' ? 'map-node-cycle' : '',
                 node.kind === 'job' && node.state === 'BLOCKED'
                   ? 'map-node-blocked'
@@ -700,168 +667,72 @@ export function ServiceMap({
                         ? 'cancelled'
                         : 'ready'
 
-              /*
-               * The label pill.
-               *
-               * The name floats above the circle on a small dark pill, as
-               * it does in the reference. The pill is measured from the
-               * text it carries, so a short name gets a short pill and a
-               * long one gets a long pill, and neither is clipped.
-               */
-              const pillWidthValue = pillWidth(node.shortName)
-              const pillOffset = node.radius + 10
-              /*
-               * Where the pill sits.
-               *
-               * It floats away from the circle: above, below, or to one
-               * side. A sideways pill is used where the space above and
-               * below is already taken — the quiet locks at the bottom of
-               * the drawing — because a pill is wider than the gap
-               * between two of them.
-               */
-              const pillTransform =
-                node.labelSide === 'left'
-                  ? `translate(${-pillOffset - pillWidthValue / 2} 0)`
-                  : node.labelSide === 'right'
-                    ? `translate(${pillOffset + pillWidthValue / 2} 0)`
-                    : `translate(0 ${
-                        node.labelSide === 'down' ? pillOffset : -pillOffset
-                      })`
-
               return (
-                <g
+                <NodeCard
                   key={`${node.kind}-${node.id}`}
-                  className={className}
-                  transform={`translate(${node.position.x} ${node.position.y})`}
-                  onClick={() => select(node.id)}
-                  role="button"
-                  tabIndex={0}
-                  aria-label={
+                  kind={node.kind}
+                  icon={node.icon}
+                  name={node.shortName}
+                  statusText={node.statusText}
+                  statusTone={node.statusTone}
+                  cardWidth={node.cardWidth}
+                  cardHeight={node.cardHeight}
+                  contentScale={node.contentScale}
+                  x={node.position.x}
+                  y={node.position.y}
+                  className={className}                  ariaLabel={
                     node.kind === 'job'
                       ? `Job ${node.name}, ${stateLabel}`
                       : `Lock ${node.name}${node.heldBy ? `, held by ${node.heldBy}` : ', free'}`
                   }
-                  onKeyDown={(event) => {
-                    if (event.key === 'Enter' || event.key === ' ') {
-                      event.preventDefault()
-                      select(node.id)
-                    }
-                  }}
-                >
-                  {/* The circle. */}
-                  <circle
-                    className="map-node-circle"
-                    r={node.radius}
-                    fill={nodeFill(node)}
-                    stroke={nodeStroke(node)}
-                    strokeWidth={node.inCycle ? 3 : 2}
-                  />
-
-                  {/*
-                   * The change the node took part in on this tick.
-                   *
-                   * The ring around the circle pulses in the colour of the
-                   * change, so the tick says what happened before the
-                   * viewer has read a word of the narration.
-                   */}
-                  {node.activity && (
-                    <circle
-                      className={`map-node-activity map-node-activity-${node.activity}`}
-                      r={node.radius + 7}
-                      fill="none"
-                      stroke={ACTIVITY_COLOR[node.activity]}
-                      strokeWidth={3}
-                    />
-                  )}
-
-                  {node.kind === 'resource' ? (
-                    <text
-                      className="map-node-kind"
-                      x={0}
-                      y={8}
-                      textAnchor="middle"
-                    >
-                      {KIND_GLYPH[node.resourceKind ?? ''] ?? '▤'}
-                    </text>
-                  ) : (
-                    <text
-                      className="map-node-state"
-                      x={0}
-                      y={8}
-                      textAnchor="middle"
-                    >
-                      {stateLabel}
-                    </text>
-                  )}
-
-                  {/* The label pill, floating clear of the circle. */}
-                  <g className="map-node-label" transform={pillTransform}>
-                    <rect
-                      className="map-node-pill-bg"
-                      x={-pillWidthValue / 2}
-                      y={-15}
-                      width={pillWidthValue}
-                      height={30}
-                      rx={15}
-                    />
-                    <text
-                      className="map-node-name"
-                      x={0}
-                      y={6}
-                      textAnchor="middle"
-                    >
-                      {node.shortName}
-                    </text>
-                  </g>
-                </g>
+                  onClick={() => select(node.id)}
+                  activity={node.activity}
+                  activityColor={
+                    node.activity ? ACTIVITY_COLOR[node.activity] : undefined
+                  }
+                />
               )
             })}
           </g>
         </g>
       </svg>
 
-      {/* The controls, in the corner, like the reference. */}
-      <div className="map-controls">
+      {/*
+       * The zoom control, in the bottom-right corner of the stage.
+       *
+       * It is the only thing that floats over the canvas, and it sits in
+       * the corner where there is nothing to cover. The readout is part of
+       * the pill rather than a separate label, so the zoom level is read
+       * where it is changed.
+       */}
+      <div className="map-controls" role="group" aria-label="Zoom controls">
         <button
           className="map-btn"
-          onClick={() =>
-            setViewport((current) =>
-              zoomAround(current, 1.2, fieldSize.width / 2, fieldSize.height / 2, MIN_SCALE, MAX_SCALE),
-            )
-          }
+          onClick={() => zoomBy(1 / 1.2)}
+          aria-label="Zoom out"
+          title="Zoom out"
+        >
+          −
+        </button>
+        <span className="map-zoom-readout" aria-live="polite">
+          {Math.round(viewport.scale * 100)}%
+        </span>
+        <button
+          className="map-btn"
+          onClick={() => zoomBy(1.2)}
           aria-label="Zoom in"
+          title="Zoom in"
         >
           +
         </button>
         <button
-          className="map-btn"
-          onClick={() =>
-            setViewport((current) =>
-              zoomAround(current, 1 / 1.2, fieldSize.width / 2, fieldSize.height / 2, MIN_SCALE, MAX_SCALE),
-            )
-          }
-          aria-label="Zoom out"
-        >
-          −
-        </button>
-        <button
-          className="map-btn"
-          onClick={() => {
-            const fit = fitToViewport(graph.bounds, fieldSize.width, fieldSize.height)
-            setViewport({
-              scale: fit.scale,
-              x: fieldSize.width / 2 - (graph.bounds.minX + graph.bounds.width / 2) * fit.scale,
-              y: fieldSize.height / 2 - (graph.bounds.minY + graph.bounds.height / 2) * fit.scale,
-            })
-          }}
+          className="map-btn map-btn-fit"
+          onClick={fit}
           aria-label="Fit the map to the window"
+          title="Fit the map to the window"
         >
-          ⤢
+          Fit
         </button>
-      </div>
-
-      <div className="map-scale">
-        {Math.round(viewport.scale * 100)}%
       </div>
     </div>
   )

@@ -143,11 +143,18 @@ try {
     console.log(`\n=== ${policy} ===`)
 
     // Select the policy, then run it.
+    //
+    // The policy is a dropdown in the top nav bar now — the left rail is
+    // gone — so it is set through the select rather than by clicking a
+    // radio button.
     await evaluate(`
       (() => {
-        const chip = document.querySelector('.rail-option[data-policy="${policy}"]')
-        if (!chip) return false
-        chip.click()
+        const select = document.querySelector('select[data-policy]')
+        if (!select) return false
+        const setter = Object.getOwnPropertyDescriptor(
+          window.HTMLSelectElement.prototype, 'value').set
+        setter.call(select, '${policy}')
+        select.dispatchEvent(new Event('change', { bubbles: true }))
         return true
       })()
     `)
@@ -206,7 +213,7 @@ try {
       (() => {
         const svg = document.querySelector('.map-canvas')
         const stage = document.querySelector('.map-stage')
-        const verdict = document.querySelector('.status-banner')
+        const verdict = document.querySelector('.inspector-state')
         const jobNodes = [...document.querySelectorAll('.map-node-job')]
         const resourceNodes = [...document.querySelectorAll('.map-node-resource')]
         const waitEdges = document.querySelectorAll('.map-edge-wait').length
@@ -215,6 +222,38 @@ try {
         const pills = document.querySelectorAll('.map-node-name').length
         const svgRect = svg ? svg.getBoundingClientRect() : null
         const stageRect = stage ? stage.getBoundingClientRect() : null
+
+        /*
+         * The anatomy of a node.
+         *
+         * Every node is a pill-card with an icon, a name and a status
+         * badge. A card that is missing one of them is a card the viewer
+         * cannot read, so each one is counted per node rather than in
+         * total.
+         */
+        let completeCards = 0
+        for (const node of document.querySelectorAll('.map-node')) {
+          const icon = node.querySelector('.map-node-icon')
+          const name = node.querySelector('.map-node-name')
+          const badge = node.querySelector('.map-node-status')
+          const statusText = node.querySelector('.map-node-status-text')
+          if (
+            icon && name && badge && statusText &&
+            icon.textContent.trim().length > 0 &&
+            name.textContent.trim().length > 0 &&
+            statusText.textContent.trim().length > 0
+          ) {
+            completeCards += 1
+          }
+        }
+
+        // The run outcome pill, and the tick counter format.
+        const outcome = document.querySelector('.outcome-pill')
+        const tickLabel = document.querySelector('.dock-readout .tick')
+
+        // The legend's three clusters.
+        const legendClusters = [...document.querySelectorAll('.legend-cluster-title')]
+          .map((el) => el.textContent.trim())
 
         // Check that nothing inside the SVG is clipped by the viewBox.
         //
@@ -233,7 +272,7 @@ try {
             if (el.tagName === 'circle' && !el.getAttribute('class')) continue
             /*
              * The pulse ring around a node that just changed is drawn
-             * outside the circle on purpose, and it is animated, so it is
+             * outside the card on purpose, and it is animated, so it is
              * excluded from the clipping check: it is a decoration around
              * the node rather than content that has to fit.
              */
@@ -256,16 +295,18 @@ try {
           cycleTags,
           pills,
           clipped,
+          completeCards,
+          nodeCount: jobNodes.length + resourceNodes.length,
           narrationHeadline: verdict
-            ? verdict.querySelector('.status-banner-headline').textContent
+            ? verdict.querySelector('.inspector-status-line').textContent
             : null,
           narrationChip: verdict
-            ? verdict.querySelector('.status-banner-chip').textContent
+            ? verdict.querySelector('.state-summary-tick').textContent
             : null,
           narrationTone: verdict ? verdict.className : null,
-          tickLabel: document.querySelector('.dock-readout .tick')
-            ? document.querySelector('.dock-readout .tick').textContent
-            : null,
+          tickLabel: tickLabel ? tickLabel.textContent : null,
+          outcomeText: outcome ? outcome.textContent.trim() : null,
+          legendClusters,
           svgFits:
             svgRect && stageRect
               ? svgRect.width <= stageRect.width + 1 &&
@@ -296,15 +337,16 @@ try {
     `)
 
     /*
-     * The event list is a floating overlay over the canvas, closed by
-     * default, so its rows are not in the DOM until it is opened. The
-     * audit opens it before counting, otherwise the check is about a
-     * closed overlay rather than about the event list.
+     * The event stream.
+     *
+     * It is a docked panel now, so its rows are in the DOM from the
+     * start. The audit still opens its tab first, because the check is
+     * about the list itself rather than about the tab.
      */
     await evaluate(`
       (() => {
-        const toggle = document.querySelector('.event-overlay-toggle')
-        if (toggle) { toggle.click(); return true }
+        const tab = document.querySelector('#inspector-tab-events')
+        if (tab) { tab.click(); return true }
         return false
       })()
     `)
@@ -325,6 +367,18 @@ try {
       'every node carries a name pill',
       state.pills === state.jobCount + state.resourceCount,
       `${state.pills} pills`,
+    )
+    /*
+     * The uniform anatomy.
+     *
+     * Every node is a pill-card with an icon, a name and a status badge.
+     * A card that is missing one of them is a card the viewer cannot read,
+     * so the check is per node rather than in total.
+     */
+    report(
+      'every node has an icon, a name and a status badge',
+      state.completeCards === state.nodeCount,
+      `${state.completeCards}/${state.nodeCount} complete`,
     )
     report(
       'the narration says what is happening',
@@ -353,7 +407,79 @@ try {
       eventRows > 0,
       `${eventRows} rows`,
     )
-    report('the verdict is stated', Boolean(state.verdict), state.verdict ?? '')
+    /*
+     * The verdict.
+     *
+     * It lives in the Incident tab, so the audit opens that tab rather
+     * than reading a panel that is not on screen.
+     */
+    const verdict = await evaluate(`
+      (() => {
+        const tab = document.querySelector('#inspector-tab-incident')
+        if (tab) tab.click()
+        return true
+      })()
+    `)
+    await sleep(400)
+    const verdictText = await evaluate(`
+      (() => {
+        const v = document.querySelector('.verdict-title')
+        const s = document.querySelector('.verdict-summary')
+        return v ? v.textContent + ' :: ' + (s ? s.textContent : '') : null
+      })()
+    `)
+    report(
+      'the verdict is stated',
+      Boolean(verdictText),
+      verdictText ?? '',
+    )
+
+    /*
+     * The tick counter.
+     *
+     * It has to read `T03 / 20` — the number of frames the run actually
+     * recorded — and not the engine's own counter, which is one ahead.
+     */
+    report(
+      'the tick counter reads T.. / ..',
+      /T\d{2}\s*\/\s*\d+/.test(state.tickLabel ?? ''),
+      state.tickLabel ?? '(none)',
+    )
+
+    /*
+     * The run outcome pill.
+     *
+     * It names the outcome of the run, and for a run that ended in an
+     * incident it also names the tick the incident happened on. A run
+     * that simply completed has no such tick, so the tick is only
+     * required when the outcome is one that has one.
+     */
+    const hasIncidentOutcome =
+      /DEADLOCK|RECOVER/.test(state.outcomeText ?? '')
+    report(
+      'the run outcome pill names the outcome',
+      /^Run Outcome:/.test(state.outcomeText ?? ''),
+      state.outcomeText ?? '(none)',
+    )
+    report(
+      'the run outcome pill names the tick it happened on',
+      !hasIncidentOutcome || /@\s*T\d{2}/.test(state.outcomeText ?? ''),
+      state.outcomeText ?? '(none)',
+    )
+
+    /*
+     * The legend.
+     *
+     * It is three named clusters — the entities, the states and the edges
+     * — rather than one undifferentiated list.
+     */
+    report(
+      'the legend has its three clusters',
+      ['Entities', 'States', 'Edges'].every((name) =>
+        state.legendClusters.includes(name),
+      ),
+      state.legendClusters.join(', ') || '(none)',
+    )
 
     console.log(`    narration: [${state.narrationChip}] ${state.narrationHeadline}`)
     console.log(`    ${state.tickLabel} · wait edges ${state.waitEdges} · cycle edges ${state.cycleEdges} · cycle nodes ${state.cycleTags}`)
@@ -377,7 +503,7 @@ try {
 
     const finalFrame = await evaluate(`
       (() => {
-        const n = document.querySelector('.status-banner-headline')
+        const n = document.querySelector('.inspector-status-line')
         const tick = document.querySelector('.dock-readout .tick')
         return {
           jobs: document.querySelectorAll('.map-node-job').length,
@@ -401,6 +527,18 @@ try {
     // The deadlock policy must mark its cycle explicitly at the tick where
     // the cycle exists. Before detection the jobs have not formed it yet.
     if (policy === 'unrestricted') {
+      /*
+       * The detection tick is stated in the Incident panel, so the audit
+       * opens that tab before reading it.
+       */
+      await evaluate(`
+        (() => {
+          const tab = document.querySelector('#inspector-tab-incident')
+          if (tab) tab.click()
+          return true
+        })()
+      `)
+      await sleep(400)
       const detection = await evaluate(`
         (() => {
           const el = document.querySelector('.inspector-block')
@@ -427,7 +565,7 @@ try {
 
         const atDetection = await evaluate(`
           (() => {
-            const n = document.querySelector('.status-banner-headline')
+            const n = document.querySelector('.inspector-status-line')
             const tick = document.querySelector('.dock-readout .tick')
             return {
               cycleTags: document.querySelectorAll('.map-node-cycle').length,
@@ -435,8 +573,8 @@ try {
               cycleEdges: document.querySelectorAll('.map-edge-cycle').length,
               contended: document.querySelectorAll('.map-node-resource').length,
               narration: n ? n.textContent : null,
-              chip: document.querySelector('.status-banner-chip')
-                ? document.querySelector('.status-banner-chip').textContent
+              chip: document.querySelector('.state-summary-kind')
+                ? document.querySelector('.state-summary-kind').textContent
                 : null,
               tick: tick ? tick.textContent : null,
             }
@@ -470,6 +608,117 @@ try {
       }
     }
   }
+
+  /*
+   * The wait-for graph.
+   *
+   * The two views are meant to look like one picture, so the wait-for
+   * graph's nodes are the same uniform pill-cards as the topology's: an
+   * icon, a name and a status badge on every card. The audit checks that
+   * they are, and that two cards on the ring do not touch — the ring was
+   * laid out for circles, and a pill is wider than a circle.
+   */
+  console.log('\n=== WAIT-FOR GRAPH ===')
+  await evaluate(`
+    (() => {
+      const tab = [...document.querySelectorAll('.console-tabs button, .console-tab')]
+        .find((b) => (b.textContent ?? '').toLowerCase().includes('wait'))
+      if (tab) { tab.click(); return true }
+      return false
+    })()
+  `)
+  await sleep(1200)
+
+  const waitGraph = await evaluate(`
+    (() => {
+      const nodes = [...document.querySelectorAll('.wg-node')]
+      let complete = 0
+      for (const node of nodes) {
+        const icon = node.querySelector('.map-node-icon')
+        const name = node.querySelector('.map-node-name')
+        const badge = node.querySelector('.map-node-status')
+        const statusText = node.querySelector('.map-node-status-text')
+        if (
+          icon && name && badge && statusText &&
+          icon.textContent.trim().length > 0 &&
+          name.textContent.trim().length > 0 &&
+          statusText.textContent.trim().length > 0
+        ) {
+          complete += 1
+        }
+      }
+
+      /*
+       * Two cards on the ring must not touch.
+       *
+       * The ring was laid out with a clearance around each position, and
+       * the pill is wider than the circle that clearance was sized for.
+       * This measures the cards against each other.
+       */
+      const cards = nodes
+        .map((node) => {
+          const rect = node.querySelector('.map-node-card')
+          if (!rect) return null
+          const r = rect.getBoundingClientRect()
+          return {
+            name: (node.querySelector('.map-node-name') ?? {}).textContent ?? '',
+            left: r.left,
+            right: r.right,
+            top: r.top,
+            bottom: r.bottom,
+          }
+        })
+        .filter(Boolean)
+
+      const touching = []
+      for (let i = 0; i < cards.length; i += 1) {
+        for (let j = i + 1; j < cards.length; j += 1) {
+          const a = cards[i]
+          const b = cards[j]
+          const dx = Math.min(a.right, b.right) - Math.max(a.left, b.left)
+          const dy = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top)
+          if (dx > 0 && dy > 0) {
+            touching.push({ a: a.name, b: b.name, dx: Math.round(dx), dy: Math.round(dy) })
+          }
+        }
+      }
+
+      return {
+        nodes: nodes.length,
+        complete,
+        touching,
+        edges: document.querySelectorAll('.wait-graph path').length,
+      }
+    })()
+  `)
+  report(
+    'the wait-for graph drew its nodes',
+    waitGraph.nodes > 0,
+    `${waitGraph.nodes} nodes`,
+  )
+  report(
+    'the wait-for graph uses the same pill-card as the topology',
+    waitGraph.nodes > 0 && waitGraph.complete === waitGraph.nodes,
+    `${waitGraph.complete}/${waitGraph.nodes} complete`,
+  )
+  report(
+    'the cards on the wait-for ring do not touch',
+    waitGraph.touching.length === 0,
+    waitGraph.touching.length === 0
+      ? 'no overlap'
+      : JSON.stringify(waitGraph.touching.slice(0, 3)),
+  )
+
+  // Put the topology back for the rest of the audit.
+  await evaluate(`
+    (() => {
+      const tab = [...document.querySelectorAll('.console-tabs button, .console-tab')]
+        .find((b) => (b.textContent ?? '').toLowerCase().includes('topology'))
+      if (tab) { tab.click(); return true }
+      return false
+    })()
+  `)
+  await sleep(800)
 
   // Playback: step through the ticks and confirm the view changes.
   console.log('\n=== PLAYBACK ===')
@@ -519,7 +768,7 @@ try {
 
   const finalState = await evaluate(`
     (() => {
-      const n = document.querySelector('.status-banner-headline')
+      const n = document.querySelector('.inspector-status-line')
       const tick = document.querySelector('.dock-readout .tick')
       return {
         tick: tick ? tick.textContent : null,

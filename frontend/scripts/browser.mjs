@@ -176,6 +176,9 @@ export const RUN_HAS_JOBS =
 /**
  * The condition every audit waits for before touching the application:
  * its controls are on the page.
+ *
+ * The policy is a dropdown in the top nav bar now — the left rail is
+ * gone — so its presence is what says the header is drawn.
  */
 export const APP_IS_LOADED =
-  "(() => document.querySelectorAll('button').length > 0 && document.querySelector('.rail-option') !== null)()"
+  "(() => document.querySelectorAll('button').length > 0 && document.querySelector('select[data-policy]') !== null)()"

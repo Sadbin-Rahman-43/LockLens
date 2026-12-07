@@ -218,11 +218,16 @@ async function main() {
     await shoot('03-wait-for-graph')
 
     // --- Comparison ----------------------------------------------------
+    /*
+     * The comparison lives behind the Compare tab of the inspector, so
+     * it is opened from there rather than from a button on the page.
+     */
     await evaluate(`
       (() => {
-        const b = [...document.querySelectorAll('button')].find(x => x.textContent.trim() === 'Compare all policies')
-        if (b) b.click()
-        return true
+        const tab = [...document.querySelectorAll('.inspector-tab')].find(t =>
+          t.textContent.trim() === 'Compare')
+        if (tab) { tab.click(); return true }
+        return false
       })()
     `)
     await sleep(4000)
@@ -254,8 +259,16 @@ async function main() {
       await setViewport(1680, 1150)
       await evaluate(`
         (() => {
-          const chip = document.querySelector('[data-policy="${policy}"]')
-          if (chip) chip.click()
+          /*
+           * The policy is a dropdown in the top nav bar now, so it is set
+           * through the select rather than by clicking a chip.
+           */
+          const select = document.querySelector('select[data-policy]')
+          if (!select) return false
+          const setter = Object.getOwnPropertyDescriptor(
+            window.HTMLSelectElement.prototype, 'value').set
+          setter.call(select, '${policy}')
+          select.dispatchEvent(new Event('change', { bubbles: true }))
           return true
         })()
       `)
@@ -283,8 +296,12 @@ async function main() {
     await setViewport(1680, 1150)
     await evaluate(`
       (() => {
-        const chip = document.querySelector('[data-policy="unrestricted"]')
-        if (chip) chip.click()
+        const select = document.querySelector('select[data-policy]')
+        if (!select) return false
+        const setter = Object.getOwnPropertyDescriptor(
+          window.HTMLSelectElement.prototype, 'value').set
+        setter.call(select, 'unrestricted')
+        select.dispatchEvent(new Event('change', { bubbles: true }))
         return true
       })()
     `)
@@ -299,8 +316,8 @@ async function main() {
     await sleep(4000)
     await evaluate(`
       (() => {
-        const toggle = document.querySelector('.event-overlay-toggle')
-        if (toggle) toggle.click()
+        const tab = document.querySelector('#inspector-tab-events')
+        if (tab) tab.click()
         return true
       })()
     `)
@@ -316,8 +333,8 @@ async function main() {
     await sleep(600)
     await evaluate(`
       (() => {
-        const groups = [...document.querySelectorAll('.timeline-group')]
-        const group = groups.find(g => (g.querySelector('.timeline-group-tick')?.textContent ?? '') === 'T19')
+        const groups = [...document.querySelectorAll('.event-stream-group')]
+        const group = groups.find(g => (g.querySelector('.event-stream-chip')?.textContent ?? '') === 'T19')
           ?? groups[groups.length - 1]
         if (!group) return false
         const row = group.querySelector('.event-row')
@@ -328,8 +345,8 @@ async function main() {
     `)
     await sleep(900)
     await freeze()
-    console.log('capturing: event overlay')
-    await shoot('07-event-overlay')
+    console.log('capturing: the event stream')
+    await shoot('07-event-stream')
 
     console.log(`\nconsole errors: ${consoleErrors.length}`)
     for (const error of consoleErrors.slice(0, 8)) console.log(`  ! ${error}`)

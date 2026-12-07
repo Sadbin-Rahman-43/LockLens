@@ -110,14 +110,28 @@ page.on('request', (request) => {
 })
 
 await page.goto(ORIGIN, { waitUntil: 'networkidle0' })
-await page.waitForSelector('.rail-option[data-policy]')
+await page.waitForSelector('select[data-policy]')
 console.log(
   'loaded from disk, policy options:',
-  await page.$$eval('.rail-option[data-policy]', (n) => n.length),
+  await page.$$eval('select[data-policy] option', (n) => n.length),
 )
 
-// Run the deadlock policy and scrub to the decisive frame.
-await page.click('.rail-option[data-policy="unrestricted"]')
+/*
+ * Run the deadlock policy and scrub to the decisive frame.
+ *
+ * The policy is a dropdown in the top nav bar now — the left rail is
+ * gone — so it is set through the select rather than by clicking a radio
+ * button.
+ */
+await page.evaluate(() => {
+  const select = document.querySelector('select[data-policy]')
+  const setter = Object.getOwnPropertyDescriptor(
+    window.HTMLSelectElement.prototype,
+    'value',
+  ).set
+  setter.call(select, 'unrestricted')
+  select.dispatchEvent(new Event('change', { bubbles: true }))
+})
 await page.evaluate(() => {
   const button = [...document.querySelectorAll('button')].find(
     (b) => b.textContent.trim() === 'Run simulation',
@@ -182,10 +196,18 @@ console.log(
 const result = await page.evaluate(async () => {
   await document.fonts.ready
 
-  const headline = document.querySelector('.status-banner-headline')
+  const headline = document.querySelector('.inspector-status-line')
   const focus = document.querySelectorAll('.map-node-job')
   const cyclic = document.querySelectorAll('.map-edge-cycle')
-  const tags = document.querySelectorAll('.map-cycle-ring')
+  /*
+   * The cycle markers.
+   *
+   * The map used to draw a ring around the cycle. It does not any more:
+   * the nodes are pill-cards now, and the cycle is marked by the cards
+   * themselves turning to the cycle tone. The ring class is gone, so the
+   * check reads the cards that carry the cycle tone instead.
+   */
+  const tags = document.querySelectorAll('.map-node-cycle')
 
   // The headline must be rendered in Inter, not a fallback.
   const headlineFont = headline
@@ -217,7 +239,7 @@ console.log('  headline font  :', result.headlineFont)
 console.log('  headline       :', result.headline)
 console.log('  focus cards    :', result.focusCards)
 console.log('  cyclic edges   :', result.cyclicEdges)
-console.log('  cycle tags     :', result.cycleTags)
+console.log('  cycle nodes    :', result.cycleTags)
 console.log('  canvas width   :', Math.round(result.canvasWidth))
 console.log('  blocked reqs   :', blocked.length ? blocked : 'none (all local)')
 console.log('  page errors    :', errors.length ? errors : 'none')
